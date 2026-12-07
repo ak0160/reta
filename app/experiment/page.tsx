@@ -23,14 +23,14 @@ const preSurvey: ExperimentCardProps = {
   eyebrow: "BEFORE READING",
   title: "事前アンケート",
   description: "実験開始前に回答してください。",
-  href: "https://docs.google.com/forms/d/e/1FAIpQLScKjQzhIi4Sy290jpgVGTjKMjv1maY8uT0BHCESv2chOoARZA/viewform?usp=dialog",
+  href: "https://docs.google.com/forms/d/1tODxfYQM9O2hsok6ZTVknrk1SJiVNglY2Fib6lWJC7A/viewform",
   action: "アンケートに回答する",
   icon: "clipboard",
 };
 
 const retaExperience: ExperimentCardProps = {
   eyebrow: "READING EXPERIENCE",
-  title: "ReTAを開く",
+  title: "ReTA（読書システム）",
   description: "実験者の指示に従って読書を開始してください。",
   href: "https://ak0160.github.io/reta/",
   action: "ReTAを開く",
@@ -39,20 +39,29 @@ const retaExperience: ExperimentCardProps = {
   message: "あなたのペースで、読書を楽しむ。",
 };
 
-const soloReadingSurvey: ExperimentCardProps = {
+const separateRoomSoloSurvey: ExperimentCardProps = {
   eyebrow: "AFTER READING",
-  title: "一人読み後アンケート",
-  description: "一人読み体験の終了後に回答してください。実施順は参加者によって異なるため、実験者の指示に従って回答してください。",
-  href: "https://docs.google.com/forms/d/e/1FAIpQLSeGr6VutH6rGJnl4gRX88cceDJqcKJcXwTLzuN64m4ruNGcCQ/viewform?usp=dialog",
+  title: "別室・一人読み後アンケート",
+  description: "別室での一人読み体験の終了後に回答してください。回答するアンケートは実験者の指示に従ってください。",
+  href: "https://docs.google.com/forms/d/1eGTox1UabJKt5BtD0JT7Np7TbBicCj0TP8b35RE_VwE/viewform",
+  action: "アンケートに回答する",
+  icon: "message",
+};
+
+const sameRoomSoloSurvey: ExperimentCardProps = {
+  eyebrow: "AFTER READING",
+  title: "同室・一人読み後アンケート",
+  description: "同室での一人読み体験の終了後に回答してください。回答するアンケートは実験者の指示に従ってください。",
+  href: "https://docs.google.com/forms/d/1ng4g0hHEjgjo4iksQKxKdjslJ8j-fIvE2LqOvzy1YRs/viewform",
   action: "アンケートに回答する",
   icon: "message",
 };
 
 const sharedReadingSurvey: ExperimentCardProps = {
   eyebrow: "AFTER READING",
-  title: "共有読み後アンケート",
-  description: "共有読み体験の終了後に回答してください。実施順は参加者によって異なるため、実験者の指示に従って回答してください。",
-  href: "https://docs.google.com/forms/d/e/1FAIpQLScfuBUmKDn_J8Oq8oYwW2CpVKS-GeGhPN00SlJEP_4UFbishA/viewform?usp=dialog",
+  title: "同室・共有読み後アンケート",
+  description: "同室での共有読み体験の終了後に回答してください。回答するアンケートは実験者の指示に従ってください。",
+  href: "https://docs.google.com/forms/d/1p5JjL6ksk6yqTBhyJsk8fxOSzJsLxUhDrETFgCQ1LC0/viewform",
   action: "アンケートに回答する",
   icon: "participants",
 };
@@ -61,7 +70,7 @@ const finalSurvey: ExperimentCardProps = {
   eyebrow: "FINAL QUESTIONNAIRE",
   title: "実験終了後アンケート",
   description: "すべての読書体験が終了した後に回答してください。",
-  href: "https://docs.google.com/forms/d/e/1FAIpQLScE0GeKtYH6dT8MGXic_ax5szf2G1IOUFmZ2ZYFNbqIq5LGKQ/viewform?usp=dialog",
+  href: "https://docs.google.com/forms/d/1vCGfm-XJbcj1kFC9uOnzsuX8oz8XX5RPkYZNy4Iz3EE/viewform",
   action: "アンケートに回答する",
   icon: "check",
 };
@@ -143,7 +152,8 @@ export default function ExperimentPage() {
           <ExperimentCard {...preSurvey} />
           <ExperimentCard {...retaExperience} />
           <div className={styles.afterReading}>
-            <ExperimentCard {...soloReadingSurvey} />
+            <ExperimentCard {...separateRoomSoloSurvey} />
+            <ExperimentCard {...sameRoomSoloSurvey} />
             <ExperimentCard {...sharedReadingSurvey} />
           </div>
           <ExperimentCard {...finalSurvey} />
