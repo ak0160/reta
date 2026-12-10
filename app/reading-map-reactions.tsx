@@ -24,6 +24,17 @@ export function groupMapReactions(reactions: MapReaction[], currentIndex: number
   return groups;
 }
 
+export function getReadheadScrollCorrection(
+  targetTop: number,
+  targetBottom: number,
+  viewportTop: number,
+  viewportBottom: number,
+) {
+  if (targetTop < viewportTop) return targetTop - viewportTop;
+  if (targetBottom > viewportBottom) return targetBottom - viewportBottom;
+  return 0;
+}
+
 export default function ReadingMapReactions({ reactions, currentIndex, getPercent, children, vertical = false, onSelectionChange, showInlineNote = true }: {
   reactions: MapReaction[];
   vertical?: boolean;
@@ -50,6 +61,40 @@ export default function ReadingMapReactions({ reactions, currentIndex, getPercen
 
   useEffect(() => {
     if (!open) return;
+    let revealFrame = 0;
+    const revealCardInsideReadhead = () => {
+      const note = card.current;
+      const readhead = wrapper.current?.closest<HTMLElement>(".reta-reading-map");
+      if (!note || !readhead) return;
+
+      let ancestor = note.parentElement;
+      while (ancestor && readhead.contains(ancestor)) {
+        const overflowY = getComputedStyle(ancestor).overflowY;
+        if (
+          (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") &&
+          ancestor.scrollHeight > ancestor.clientHeight + 1
+        ) {
+          const noteRect = note.getBoundingClientRect();
+          const ancestorRect = ancestor.getBoundingClientRect();
+          const correction = getReadheadScrollCorrection(
+            noteRect.top,
+            noteRect.bottom,
+            ancestorRect.top,
+            ancestorRect.bottom,
+          );
+          if (correction !== 0) ancestor.scrollTop += correction;
+        }
+        if (ancestor === readhead) break;
+        ancestor = ancestor.parentElement;
+      }
+    };
+    const scheduleReveal = () => {
+      if (revealFrame) window.cancelAnimationFrame(revealFrame);
+      revealFrame = window.requestAnimationFrame(() => {
+        revealFrame = 0;
+        revealCardInsideReadhead();
+      });
+    };
     // Keep focus on the heart so opening a note never scrolls the reading screen.
     const outside = (event: PointerEvent) => {
       const target = event.target;
@@ -70,9 +115,17 @@ export default function ReadingMapReactions({ reactions, currentIndex, getPercen
     };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", escape);
+    window.addEventListener("resize", scheduleReveal);
+    window.visualViewport?.addEventListener("resize", scheduleReveal);
+    window.visualViewport?.addEventListener("scroll", scheduleReveal);
+    scheduleReveal();
     return () => {
+      if (revealFrame) window.cancelAnimationFrame(revealFrame);
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("keydown", escape);
+      window.removeEventListener("resize", scheduleReveal);
+      window.visualViewport?.removeEventListener("resize", scheduleReveal);
+      window.visualViewport?.removeEventListener("scroll", scheduleReveal);
     };
   }, [open, selected, onSelectionChange]);
 

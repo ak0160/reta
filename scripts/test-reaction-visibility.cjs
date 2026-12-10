@@ -25,7 +25,7 @@ readingMapModule._compile(ts.transpile(fs.readFileSync(readingMapPath, 'utf8'), 
   target: ts.ScriptTarget.ES2020,
   jsx: ts.JsxEmit.ReactJSX,
 }), readingMapPath);
-const { groupMapReactions } = readingMapModule.exports;
+const { getReadheadScrollCorrection, groupMapReactions } = readingMapModule.exports;
 
 const reader = { senderId: 'participant-b', currentUserId: 'participant-a', readerMode: 'shared' };
 assert.equal(isReactionVisibleInPanel({ ...reader, targetParagraphIndex: 8, furthestReachedParagraphIndex: 3 }), false, 'unreached shared reaction stays hidden');
@@ -61,6 +61,9 @@ const readheadGroups = groupMapReactions([
   { id: 'unreached', paragraphIndex: 8, emoji: '😮', comment: 'spoiler', createdAt: 2 },
 ], 3);
 assert.deepEqual([...readheadGroups.keys()], [2], 'existing Readhead marker grouping continues to hide unreached items');
+assert.equal(getReadheadScrollCorrection(220, 320, 100, 280), 40, 'a card below the tablet readhead viewport is scrolled into view');
+assert.equal(getReadheadScrollCorrection(80, 180, 100, 280), -20, 'a card above the tablet readhead viewport is scrolled into view');
+assert.equal(getReadheadScrollCorrection(120, 220, 100, 280), 0, 'an already visible card does not move the readhead');
 
 assert.equal(timestampToMillis(1_700_000_000), 1_700_000_000_000, 'seconds are normalized');
 assert.equal(timestampToMillis('2026-12-10T00:00:00.000Z'), Date.parse('2026-12-10T00:00:00.000Z'), 'ISO dates are normalized');
@@ -83,4 +86,4 @@ assert.equal(resultRows[1][17], 2, 'summary includes emoji-only and commented re
 assert.equal(resultRows[1][18], 1, 'only nonempty comment is counted as commented reaction');
 assert.match(resultRows[1][19], /💡｜TEST-ONLY comment/, 'CSV results include comment body and emoji');
 
-console.log('PASS panel gating, existing Readhead gating, mode-stable targets, own/solo behavior, timestamp normalization/order, and comment CSV export (19 assertions).');
+console.log('PASS panel gating, existing Readhead gating, mode-stable targets, own/solo behavior, comment-card reveal, timestamp normalization/order, and comment CSV export (22 assertions).');
