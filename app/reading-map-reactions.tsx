@@ -35,6 +35,10 @@ export function getReadheadScrollCorrection(
   return 0;
 }
 
+export function shouldUseReactionPortal(isImmersive: boolean, isTabletPortrait: boolean) {
+  return isImmersive || isTabletPortrait;
+}
+
 export default function ReadingMapReactions({ reactions, currentIndex, getPercent, children, vertical = false, onSelectionChange, showInlineNote = true }: {
   reactions: MapReaction[];
   vertical?: boolean;
@@ -115,19 +119,23 @@ export default function ReadingMapReactions({ reactions, currentIndex, getPercen
     };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", escape);
-    window.addEventListener("resize", scheduleReveal);
-    window.visualViewport?.addEventListener("resize", scheduleReveal);
-    window.visualViewport?.addEventListener("scroll", scheduleReveal);
-    scheduleReveal();
+    if (showInlineNote) {
+      window.addEventListener("resize", scheduleReveal);
+      window.visualViewport?.addEventListener("resize", scheduleReveal);
+      window.visualViewport?.addEventListener("scroll", scheduleReveal);
+      scheduleReveal();
+    }
     return () => {
       if (revealFrame) window.cancelAnimationFrame(revealFrame);
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("keydown", escape);
-      window.removeEventListener("resize", scheduleReveal);
-      window.visualViewport?.removeEventListener("resize", scheduleReveal);
-      window.visualViewport?.removeEventListener("scroll", scheduleReveal);
+      if (showInlineNote) {
+        window.removeEventListener("resize", scheduleReveal);
+        window.visualViewport?.removeEventListener("resize", scheduleReveal);
+        window.visualViewport?.removeEventListener("scroll", scheduleReveal);
+      }
     };
-  }, [open, selected, onSelectionChange]);
+  }, [open, selected, onSelectionChange, showInlineNote]);
 
   return <div ref={wrapper} className={`reta-map-interactive${open ? " is-open" : ""}${vertical ? " is-vertical" : ""}`} onKeyDown={event => {
     // カード内のキー操作で本文の読書ショートカットを発火させない。

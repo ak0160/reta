@@ -1,7 +1,7 @@
 "use client";
 
 import { parseProofreadText, resolveTextReadingFormat, type TextReadingFormat } from "./text-reading-format";
-import ReadingMapReactions from "./reading-map-reactions";
+import ReadingMapReactions, { shouldUseReactionPortal } from "./reading-map-reactions";
 import { filterReactionPanelItems } from "./reaction-visibility";
 import ReaderNameBadges from "./reader-name-badges";
 import AutoScrollControls from "./auto-scroll-controls";
@@ -25,6 +25,7 @@ import { dictionary } from "./dictionary";
 import { stories, type StoryKey } from "./stories";
 import {
   useEffect,
+  useCallback,
   useMemo,
   useRef,
   useState,
@@ -1642,7 +1643,10 @@ export default function Home() {
     scopeKey: string;
     paragraphIndex: number;
   } | null>(null);
-  const [selectedImmersiveReactionIndex, setSelectedImmersiveReactionIndex] = useState<number | null>(null);
+  const [selectedReactionSelection, setSelectedReactionSelection] = useState<{
+    scopeKey: string;
+    index: number;
+  } | null>(null);
   const [userReadingProgresses, setUserReadingProgresses] = useState<
     UserReadingProgress[]
   >([]);
@@ -1723,10 +1727,25 @@ export default function Home() {
     "controls" | "reaction" | "search" | "more" | null
   >(null);
   const [isImmersive, setIsImmersive] = useState(false);
+  const [isTabletPortrait, setIsTabletPortrait] = useState(false);
   const [isImmersiveAutoSettingsOpen, setIsImmersiveAutoSettingsOpen] = useState(false);
   const [storyProgressSummaries, setStoryProgressSummaries] = useState<
     Partial<Record<StoryKey, StoryProgressSummary>>
   >({});
+
+  useEffect(() => {
+    const media = window.matchMedia(
+      "(min-width: 640px) and (max-width: 1024px) and (orientation: portrait) and (any-pointer: coarse)",
+    );
+    const update = () => setIsTabletPortrait(media.matches);
+    update();
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", update);
+      return () => media.removeEventListener("change", update);
+    }
+    media.addListener(update);
+    return () => media.removeListener(update);
+  }, []);
 
   // オート時はマーカーを飛ばさず、読書面を少しずつ横へ流す。
   // 数字を大きくすると速くなる。
@@ -2011,23 +2030,32 @@ export default function Home() {
     paragraphIndexByReadingUnit,
   ]);
 
-  const selectedImmersiveReactions = useMemo(() => {
-    if (!isImmersive || readerMode !== "shared" || selectedImmersiveReactionIndex === null) return [];
+  const useReactionPortal = shouldUseReactionPortal(isImmersive, isTabletPortrait);
+  const reactionCardScopeKey = `${authUser?.uid ?? ""}:${currentGroup?.id ?? ""}:${currentWork.workId}:${selectedStory}:${layoutMode}:${readerMode}`;
+  const selectedReactionIndex = selectedReactionSelection?.scopeKey === reactionCardScopeKey
+    ? selectedReactionSelection.index
+    : null;
+  const handleReactionSelectionChange = useCallback((index: number | null) => {
+    setSelectedReactionSelection(index === null ? null : { scopeKey: reactionCardScopeKey, index });
+  }, [reactionCardScopeKey]);
+
+  useEffect(() => {
+    setSelectedReactionSelection(null);
+  }, [authUser?.uid, currentGroup?.id, currentWork.workId, selectedStory, layoutMode, readerMode]);
+
+  const selectedPortalReactions = useMemo(() => {
+    if (!useReactionPortal || readerMode !== "shared" || selectedReactionIndex === null) return [];
     return visibleReactions.filter(reaction =>
-      reaction.paragraphIndex === selectedImmersiveReactionIndex
+      reaction.paragraphIndex === selectedReactionIndex
       && reaction.paragraphIndex <= currentParagraphIndex,
     );
   }, [
-    isImmersive,
+    useReactionPortal,
     readerMode,
-    selectedImmersiveReactionIndex,
+    selectedReactionIndex,
     visibleReactions,
     currentParagraphIndex,
   ]);
-
-  useEffect(() => {
-    setSelectedImmersiveReactionIndex(null);
-  }, [isImmersive, readerMode, currentGroup?.id, currentWork.workId]);
 
   const createLoginEmail = (username: string) => {
     const safeName = username.trim().toLowerCase();
@@ -7365,8 +7393,8 @@ useEffect(() => {
                 reactions={readerMode === "shared" ? visibleReactions : []}
                 currentIndex={currentParagraphIndex}
                 getPercent={index => getMapPercent(index, readingUnits.length)}
-                onSelectionChange={isImmersive && readerMode === "shared" ? setSelectedImmersiveReactionIndex : undefined}
-                showInlineNote={!isImmersive}
+                onSelectionChange={readerMode === "shared" ? handleReactionSelectionChange : undefined}
+                showInlineNote={!useReactionPortal}
               >
                 {visibleParticipants
                   .filter(
@@ -7899,7 +7927,7 @@ useEffect(() => {
         ))}
       </div>}
 
-      {isImmersive && readerMode === "shared" && selectedImmersiveReactions.length > 0 && typeof document !== "undefined" && createPortal(
+      {useReactionPortal && readerMode === "shared" && selectedPortalReactions.length > 0 && typeof document !== "undefined" && createPortal(
         <div className={`reta-immersive-comment-notice ${layoutMode === "horizontal" ? "is-horizontal-readhead" : "is-bottom-readhead"}`} aria-label="共有読みのコメント">
           <section className="reta-immersive-comment-card" data-reta-external-reaction-card="true" style={{
             backgroundColor: readerSettings.background === "dark" ? "#2d2d2d"
@@ -7907,7 +7935,7 @@ useEffect(() => {
             color: readerSettings.background === "dark" ? "#ffffff"
               : readerSettings.background === "sepia" ? "#59432d" : "#403638",
           }}>
-            {selectedImmersiveReactions.map(reaction => {
+            {selectedPortalReactions.map(reaction => {
               const color = colorsForParticipant(reaction.participantId);
               return <article key={reaction.id} className="reta-immersive-comment-item" style={{ borderInlineStartColor: color.dot }}>
                 <div className="reta-immersive-comment-author" style={{ color: readerSettings.background === "dark" ? "#ffffff" : color.text }}>
