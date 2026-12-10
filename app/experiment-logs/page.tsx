@@ -5,6 +5,7 @@ import { collection, getDocs, query, where } from "firebase/firestore";
 import { db } from "../firebase";
 import { accountKey, csvDateTime, jstDate, researchRows, toCsv, type ResearchSession, type ResearchTable } from "./research-csv";
 import { READING_BACKGROUND_OPTIONS, READING_FONT_LABELS, READING_HIGHLIGHT_LABELS, type ReaderSettings, type ReadingHighlight } from "../reading-settings";
+import { sortEventsByTimestamp, timestampToMillis } from "./event-utils";
 
 type ReadingSession = ResearchSession;
 
@@ -58,6 +59,12 @@ type ReadingEvent = {
   settingsBefore?: ReaderSettings;
   settingsAfter?: ReaderSettings;
 };
+
+const normalizeReadingEvent = (id: string, raw: Record<string, unknown>): ReadingEvent => ({
+  ...raw,
+  id,
+  createdAt: timestampToMillis(raw.createdAt),
+}) as ReadingEvent;
 
 const getEventLabel = (type?: string) => {
   switch (type) {
@@ -120,7 +127,7 @@ const isStaleSession = (session: ReadingSession) => {
 };
 
 const formatDateTime = (timestamp?: number | null) => {
-  if (!timestamp) return "未終了";
+  if (timestamp === undefined || timestamp === null || !Number.isFinite(timestamp)) return "時刻記録なし";
 
   return new Intl.DateTimeFormat("ja-JP", {
     year: "numeric",
@@ -208,10 +215,14 @@ const getEventDetailsLabel = (event: ReadingEvent) => {
   const details: string[] = [];
   const actionLabel = getActionLabel(event.action);
   if (actionLabel) details.push(actionLabel);
+  if (event.sessionId) details.push(`セッションID ${event.sessionId}`);
+  if (event.groupId) details.push(`グループID ${event.groupId}`);
+  if (event.workId) details.push(`作品ID ${event.workId}`);
+  if (event.userId) details.push(`参加者UID ${event.userId}`);
   if (event.fromParagraphIndex !== undefined || event.toParagraphIndex !== undefined) {
     details.push(`${event.fromParagraphIndex ?? "?"} → ${event.toParagraphIndex ?? "?"}段落`);
   }
-  if (event.targetParagraphIndex !== undefined) details.push(`対象 ${event.targetParagraphIndex}段落`);
+  if (event.targetParagraphIndex !== undefined) details.push(`対象段落 ${event.targetParagraphIndex + 1}`);
   if (event.targetUserId) details.push(`対象UID ${event.targetUserId}`);
   if (event.reactionId) details.push(`リアクションID ${event.reactionId}`);
   if (event.senderId || event.recipientId) details.push(`送信者 ${event.senderId ?? "?"} → 受信者 ${event.recipientId ?? "?"}`);
@@ -286,14 +297,9 @@ export default function ExperimentLogsPage() {
 
       const snapshot = await getDocs(eventQuery);
 
-      const loadedEvents = snapshot.docs.map((document) => ({
-        id: document.id,
-        ...document.data(),
-      })) as ReadingEvent[];
-
-      loadedEvents.sort(
-        (a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0),
-      );
+      const loadedEvents = sortEventsByTimestamp(snapshot.docs.map((document) =>
+        normalizeReadingEvent(document.id, document.data()),
+      ));
 
       if (requestId === eventRequestRef.current) setEvents(loadedEvents);
     } catch (loadError) {
@@ -401,7 +407,7 @@ export default function ExperimentLogsPage() {
         for (let index = 0; index < selected.length; index += 30) {
           const ids = selected.slice(index, index + 30).map(session => session.id);
           const snapshot = await getDocs(query(collection(db, "readingEvents"), where("sessionId", "in", ids)));
-          recordedEvents.push(...snapshot.docs.map(item => ({ ...item.data(), id: item.id }) as ReadingEvent));
+          recordedEvents.push(...snapshot.docs.map(item => normalizeReadingEvent(item.id, item.data())));
         }
       }
       downloadFile(researchRows(table, id, selected, recordedEvents), `reta-${table}-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}.csv`);
@@ -438,10 +444,7 @@ export default function ExperimentLogsPage() {
           query(collection(db, "readingEvents"), where("sessionId", "in", ids))
         );
         recordedEvents.push(
-          ...snapshot.docs.map(item => ({
-            ...item.data(),
-            id: item.id
-          }) as ReadingEvent)
+          ...snapshot.docs.map(item => normalizeReadingEvent(item.id, item.data()))
         );
       }
 
@@ -492,9 +495,7 @@ export default function ExperimentLogsPage() {
         "進捗率（%）", "レイアウト", "グループID"
       ];
 
-      const sorted = [...recordedEvents].sort(
-        (a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0)
-      );
+      const sorted = sortEventsByTimestamp(recordedEvents);
 
       addSheet("読書位置推移", [
         headers,
@@ -582,7 +583,7 @@ export default function ExperimentLogsPage() {
   };
 
   const positionEvents = events.filter(
-    (event) => event.type === "position",
+    (event) => event.type === "position" && event.createdAt !== undefined,
   );
 
   const sessionStartedAt = selectedSession?.startedAt;
@@ -611,7 +612,7 @@ export default function ExperimentLogsPage() {
             ...positionEvents.map((event) => ({
               elapsedSeconds: Math.max(
                 0,
-                ((event.createdAt ?? sessionStartedAt) - sessionStartedAt) / 1000,
+                (event.createdAt! - sessionStartedAt) / 1000,
               ),
               percent: Math.max(0, Math.min(100, event.percent ?? 0)),
             })),
@@ -1025,7 +1026,18 @@ export default function ExperimentLogsPage() {
                                     {event.reactionEmoji
                                       ? ` ${event.reactionEmoji}`
                                       : ""}
+                                    {event.type === "reaction" && (
+                                      <span className="ml-2 text-xs font-medium text-gray-500">
+                                        {event.reactionComment?.trim() ? "コメント付き" : "絵文字のみ"}
+                                      </span>
+                                    )}
                                   </p>
+
+                                  {event.type === "reaction" && event.reactionComment?.trim() && (
+                                    <p className="mt-2 max-w-2xl whitespace-pre-wrap break-words rounded-xl border border-[#eed5d8] bg-white px-3 py-2 text-sm leading-relaxed text-gray-700">
+                                      {event.reactionComment}
+                                    </p>
+                                  )}
 
                                   <p className="mt-1 text-xs text-gray-500">
                                     {formatDateTime(event.createdAt)}
@@ -1042,7 +1054,9 @@ export default function ExperimentLogsPage() {
                                     進捗 {event.percent ?? 0}%
                                   </p>
                                   <p>
-                                    段落 {event.paragraphIndex ?? 0}
+                                    位置 {event.type === "reaction" && event.targetParagraphIndex !== undefined
+                                      ? event.targetParagraphIndex + 1
+                                      : event.paragraphIndex ?? "不明"}
                                   </p>
                                 </div>
                               </div>

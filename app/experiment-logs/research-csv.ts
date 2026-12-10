@@ -34,8 +34,14 @@ export type ResearchSession = {
 };
 
 type ResearchEvent = {
+  id?: string;
   sessionId?: string;
   type?: string;
+  createdAt?: number;
+  paragraphIndex?: number;
+  targetParagraphIndex?: number;
+  layoutMode?: string;
+  reactionEmoji?: string;
   reactionComment?: string;
 };
 
@@ -83,19 +89,37 @@ export function researchRows(table: ResearchTable, experimentId: string, session
     [...headers, "集中できた（1〜5）", "楽しかった（1〜5）", "一緒に読んでいると感じた（1〜5）", "他者の情報で気が散った（1〜5）", "操作が分かりやすかった（1〜5）", "また使いたい（1〜5）", "良かった点", "改善してほしい点"],
     ...sessions.map(s => [...identity(s), "", "", "", "", "", "", "", ""]),
   ];
-  const counts = new Map<string, { reactions: number; comments: number }>();
+  const counts = new Map<string, { reactions: number; comments: number; commentDetails: ResearchEvent[] }>();
   for (const event of events) {
     if (!event.sessionId || event.type !== "reaction") continue;
-    const count = counts.get(event.sessionId) ?? { reactions: 0, comments: 0 };
+    const count = counts.get(event.sessionId) ?? { reactions: 0, comments: 0, commentDetails: [] };
     count.reactions += 1;
-    if (typeof event.reactionComment === "string" && event.reactionComment.trim()) count.comments += 1;
+    if (typeof event.reactionComment === "string" && event.reactionComment.trim()) {
+      count.comments += 1;
+      count.commentDetails.push(event);
+    }
     counts.set(event.sessionId, count);
   }
   return [
-    [...headers, "作品名", "作品ID", "記録上の読書モード", "開始日時（日本時間）", "終了日時（日本時間）", "終了記録", "実読書時間（秒・記録値）", "開始進捗（%）", "終了進捗（%・記録値）", "記録されたリアクション数", "コメント付きリアクション数", "中断・トラブル（手入力）"],
+    [...headers, "作品名", "作品ID", "記録上の読書モード", "開始日時（日本時間）", "終了日時（日本時間）", "終了記録", "実読書時間（秒・記録値）", "開始進捗（%）", "終了進捗（%・記録値）", "記録されたリアクション数", "コメント付きリアクション数", "コメント内容（日時・段落・絵文字・本文）", "中断・トラブル（手入力）"],
     ...sessions.map(s => [...identity(s), s.title, s.workId, s.mode === "shared" ? "共有" : s.mode === "solo" ? "ひとり" : "",
       csvDateTime(s.startedAt), csvDateTime(s.endedAt), s.endedAt == null ? "終了未記録" : "終了記録あり",
       s.activeDurationMs == null ? "" : s.activeDurationMs / 1000, s.startPercent, s.endPercent,
-      counts.get(s.id)?.reactions ?? 0, counts.get(s.id)?.comments ?? 0, ""]),
+      counts.get(s.id)?.reactions ?? 0, counts.get(s.id)?.comments ?? 0,
+      (counts.get(s.id)?.commentDetails ?? [])
+        .sort((a, b) => {
+          if (a.createdAt === undefined && b.createdAt !== undefined) return 1;
+          if (a.createdAt !== undefined && b.createdAt === undefined) return -1;
+          return a.createdAt !== undefined && b.createdAt !== undefined ? a.createdAt - b.createdAt : 0;
+        })
+        .map(event => {
+          const position = Number.isInteger(event.targetParagraphIndex) && event.targetParagraphIndex! >= 0
+            ? `段落${event.targetParagraphIndex! + 1}`
+            : Number.isInteger(event.paragraphIndex) && event.paragraphIndex! >= 0
+              ? `旧形式の記録位置${event.paragraphIndex}（${event.layoutMode ?? "レイアウト不明"}）`
+              : "位置未記録";
+          return `${csvDateTime(event.createdAt)}｜${position}｜${event.reactionEmoji ?? ""}｜${event.reactionComment ?? ""}`;
+        })
+        .join("\n"), ""]),
   ];
 }

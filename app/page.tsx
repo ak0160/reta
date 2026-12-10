@@ -2,6 +2,7 @@
 
 import { parseProofreadText, resolveTextReadingFormat, type TextReadingFormat } from "./text-reading-format";
 import ReadingMapReactions from "./reading-map-reactions";
+import { filterReactionPanelItems } from "./reaction-visibility";
 import ReaderNameBadges from "./reader-name-badges";
 import AutoScrollControls from "./auto-scroll-controls";
 import ReadingSettingsPanel from "./reading-settings-panel";
@@ -1637,6 +1638,10 @@ export default function Home() {
 
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [reactions, setReactions] = useState<Reaction[]>([]);
+  const [reachedReactionProgress, setReachedReactionProgress] = useState<{
+    scopeKey: string;
+    paragraphIndex: number;
+  } | null>(null);
   const [selectedImmersiveReactionIndex, setSelectedImmersiveReactionIndex] = useState<number | null>(null);
   const [userReadingProgresses, setUserReadingProgresses] = useState<
     UserReadingProgress[]
@@ -1733,6 +1738,7 @@ export default function Home() {
         : autoScrollPixelsPerSecond(autoSpeed);
 
   const paragraphRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const isSubmittingReactionRef = useRef(false);
   const currentParagraphIndexRef = useRef(0);
   const pendingImmersiveIndexRef = useRef<number | null>(null);
   const usernameRef = useRef("");
@@ -1822,9 +1828,58 @@ export default function Home() {
     return map;
   }, [readingUnits]);
 
+  const paragraphIndexByReadingUnit = useMemo(
+    () => readingUnits.map(unit => unit.paragraphIndex),
+    [readingUnits],
+  );
+
   const currentReadingUnit = readingUnits[currentParagraphIndex];
 
   const activeParagraphIndex = currentReadingUnit?.paragraphIndex ?? 0;
+  const reactionReachScopeKey = authUser && currentGroup
+    ? `reta:reaction-reach:${encodeURIComponent(authUser.uid)}:${encodeURIComponent(currentGroup.id)}:${encodeURIComponent(currentWork.workId)}`
+    : null;
+
+  useEffect(() => {
+    if (!reactionReachScopeKey) {
+      setReachedReactionProgress(null);
+      return;
+    }
+
+    let storedParagraphIndex = -1;
+    try {
+      const rawStored = window.localStorage.getItem(reactionReachScopeKey);
+      const stored = rawStored === null ? Number.NaN : Number(rawStored);
+      if (Number.isInteger(stored) && stored >= 0) storedParagraphIndex = stored;
+    } catch {
+      // Storage can be unavailable in private browsing; current-session gating still works.
+    }
+    setReachedReactionProgress({ scopeKey: reactionReachScopeKey, paragraphIndex: storedParagraphIndex });
+  }, [reactionReachScopeKey]);
+
+  useEffect(() => {
+    if (!reactionReachScopeKey || paragraphs.length === 0 || !currentReadingUnit) return;
+    if (reachedReactionProgress?.scopeKey !== reactionReachScopeKey) return;
+
+    const nextReachedParagraphIndex = Math.max(
+      reachedReactionProgress.paragraphIndex,
+      activeParagraphIndex,
+    );
+    if (nextReachedParagraphIndex === reachedReactionProgress.paragraphIndex) return;
+
+    setReachedReactionProgress({ scopeKey: reactionReachScopeKey, paragraphIndex: nextReachedParagraphIndex });
+    try {
+      window.localStorage.setItem(reactionReachScopeKey, String(nextReachedParagraphIndex));
+    } catch {
+      // Keep the in-memory reached position even if persistent browser storage is unavailable.
+    }
+  }, [
+    reactionReachScopeKey,
+    paragraphs.length,
+    currentReadingUnit,
+    activeParagraphIndex,
+    reachedReactionProgress,
+  ]);
 
   const activeReaderBackground = READING_BACKGROUND_OPTIONS.find(
     option => option.value === readerSettings.background,
@@ -1934,6 +1989,27 @@ export default function Home() {
       })
       .sort((a, b) => b.createdAt - a.createdAt);
   }, [reactions, selectedStory, currentWork, currentGroup]);
+
+  const reactionPanelItems = useMemo(() => {
+    const furthestReachedParagraphIndex = reachedReactionProgress?.scopeKey === reactionReachScopeKey
+      ? Math.max(reachedReactionProgress.paragraphIndex, activeParagraphIndex)
+      : -1;
+
+    return filterReactionPanelItems(visibleReactions, {
+      currentUserId: authUser?.uid ?? "",
+      readerMode,
+      furthestReachedParagraphIndex,
+      paragraphIndexByReadingUnit,
+    });
+  }, [
+    visibleReactions,
+    reachedReactionProgress,
+    reactionReachScopeKey,
+    activeParagraphIndex,
+    authUser?.uid,
+    readerMode,
+    paragraphIndexByReadingUnit,
+  ]);
 
   const selectedImmersiveReactions = useMemo(() => {
     if (!isImmersive || readerMode !== "shared" || selectedImmersiveReactionIndex === null) return [];
@@ -5823,63 +5899,61 @@ useEffect(() => {
   }, [isAutoScroll, layoutMode, isAdmitted, AUTO_SCROLL_SPEED, isImmersive]);
 
   const handleAddReaction = async () => {
-    if (!authUser) return;
+    if (!authUser || isSubmittingReactionRef.current) return;
+    isSubmittingReactionRef.current = true;
 
-    const activeWork =
-      currentWorkRef.current ??
-      getFallbackCurrentWork(selectedStoryRef.current);
+    try {
+      const activeWork =
+        currentWorkRef.current ??
+        getFallbackCurrentWork(selectedStoryRef.current);
 
-    if (!currentGroup) return;
+      if (!currentGroup) return;
 
-    await addDoc(collection(db, "reactions"), {
-      sessionId: readingSessionIdRef.current ?? "",
-      storyKey: selectedStoryRef.current,
-      groupId: currentGroup.id,
-      workId: activeWork.workId,
-      workTitle: activeWork.title,
-      workAuthor: activeWork.author,
-      workType: activeWork.type,
-      sourceUrl: activeWork.sourceUrl,
-      emoji: reactionEmoji,
-      comment: reactionComment,
-      paragraphIndex: currentParagraphIndexRef.current,
-      participantId: authUser.uid,
-      participantName: usernameRef.current.trim() || "名前なし",
-      userId: authUser.uid,
-      username: usernameRef.current.trim() || "名前なし",
-      time: new Date().toLocaleTimeString("ja-JP", {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-      createdAt: Date.now(),
-    });
-    await saveReadingEvent("reaction", {
-  reactionEmoji,
-  reactionComment,
-});
+      const reactionCreatedAt = Date.now();
+      const reactionTargetParagraphIndex = currentReadingUnit?.paragraphIndex ?? activeParagraphIndex;
+      const reactionDoc = await addDoc(collection(db, "reactions"), {
+        sessionId: readingSessionIdRef.current ?? "",
+        storyKey: selectedStoryRef.current,
+        groupId: currentGroup.id,
+        workId: activeWork.workId,
+        workTitle: activeWork.title,
+        workAuthor: activeWork.author,
+        workType: activeWork.type,
+        sourceUrl: activeWork.sourceUrl,
+        emoji: reactionEmoji,
+        comment: reactionComment,
+        paragraphIndex: currentParagraphIndexRef.current,
+        participantId: authUser.uid,
+        participantName: usernameRef.current.trim() || "名前なし",
+        userId: authUser.uid,
+        username: usernameRef.current.trim() || "名前なし",
+        time: new Date().toLocaleTimeString("ja-JP", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+        createdAt: reactionCreatedAt,
+      });
+      await saveReadingEvent("reaction", {
+        reactionEmoji,
+        reactionComment,
+        reactionId: reactionDoc.id,
+        targetParagraphIndex: reactionTargetParagraphIndex,
+      }, { createdAt: reactionCreatedAt });
 
-if (readingSessionIdRef.current) {
-  const sessionRef = doc(
-    db,
-    "readingSessions",
-    readingSessionIdRef.current,
-  );
+      if (readingSessionIdRef.current) {
+        const sessionRef = doc(db, "readingSessions", readingSessionIdRef.current);
+        await runTransaction(db, async transaction => {
+          const sessionSnapshot = await transaction.get(sessionRef);
+          if (!sessionSnapshot.exists()) return;
+          const currentCount = Number(sessionSnapshot.data().reactionCount) || 0;
+          transaction.update(sessionRef, { reactionCount: currentCount + 1 });
+        });
+      }
 
-  await runTransaction(db, async (transaction) => {
-    const sessionSnap = await transaction.get(sessionRef);
-
-    if (!sessionSnap.exists()) return;
-
-    const currentCount =
-      Number(sessionSnap.data().reactionCount) || 0;
-
-    transaction.update(sessionRef, {
-      reactionCount: currentCount + 1,
-    });
-  });
-}
-
-    setReactionComment("");
+      setReactionComment("");
+    } finally {
+      isSubmittingReactionRef.current = false;
+    }
   };
 
   const fetchWikiMeaning = async (word: string) => {
@@ -7772,7 +7846,7 @@ if (readingSessionIdRef.current) {
                   </div>
 
                   <div className="space-y-2">
-                    {visibleReactions.map((reaction, index) => (
+                    {reactionPanelItems.map((reaction, index) => (
                       <div
                         key={`${reaction.createdAt}-${index}`}
                         data-reaction-id={reaction.id}
@@ -8121,12 +8195,12 @@ if (readingSessionIdRef.current) {
                     </div>
 
                     <div className="mt-4 space-y-2">
-                      {visibleReactions.length === 0 ? (
+                      {reactionPanelItems.length === 0 ? (
                         <p className="rounded-xl bg-gray-50 px-3 py-4 text-center text-xs font-bold text-gray-400">
                           まだリアクションはありません
                         </p>
                       ) : (
-                        visibleReactions.map((reaction, index) => (
+                        reactionPanelItems.map((reaction, index) => (
                           <div
                             key={`${reaction.createdAt}-${index}`}
                             data-reaction-id={reaction.id}
