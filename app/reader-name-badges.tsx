@@ -20,10 +20,18 @@ export default function ReaderNameBadges({ className, children }: { className: s
       frame = 0;
       const rect = target.getBoundingClientRect();
       const viewport = area.getBoundingClientRect();
-      const width = overlay.getBoundingClientRect().width;
-      const height = overlay.getBoundingClientRect().height;
+      const overlayRect = overlay.getBoundingClientRect();
+      const width = overlayRect.width;
+      const height = overlayRect.height;
       // Do not leave an offscreen paragraph's names floating over another one.
-      if (rect.right <= viewport.left || rect.left >= viewport.right || viewport.bottom <= 0 || viewport.top >= window.innerHeight) {
+      if (
+        rect.right <= viewport.left ||
+        rect.left >= viewport.right ||
+        rect.bottom <= viewport.top ||
+        rect.top >= viewport.bottom ||
+        viewport.bottom <= 0 ||
+        viewport.top >= window.innerHeight
+      ) {
         overlay.style.visibility = "hidden";
         return;
       }
@@ -40,6 +48,9 @@ export default function ReaderNameBadges({ className, children }: { className: s
     observer.observe(target);
     observer.observe(area);
     observer.observe(overlay);
+    // Listen directly on the reader's actual scroller. Safari/iPadOS does not
+    // consistently deliver nested element scrolls through window capture.
+    area.addEventListener("scroll", schedule, { passive: true });
     window.addEventListener("scroll", schedule, true);
     window.addEventListener("resize", schedule);
     window.visualViewport?.addEventListener("resize", schedule);
@@ -48,12 +59,15 @@ export default function ReaderNameBadges({ className, children }: { className: s
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
+      area.removeEventListener("scroll", schedule);
       window.removeEventListener("scroll", schedule, true);
       window.removeEventListener("resize", schedule);
       window.visualViewport?.removeEventListener("resize", schedule);
       window.visualViewport?.removeEventListener("scroll", schedule);
     };
-  }, [mounted, children]);
+  // `children` changes with every participant snapshot. The observer tracks
+  // overlay size, so those updates do not need to tear down the scroll listeners.
+  }, [mounted]);
 
   return <>
     <span hidden ref={anchor} aria-hidden="true" />
