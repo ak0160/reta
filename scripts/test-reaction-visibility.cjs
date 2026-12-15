@@ -13,7 +13,7 @@ require.extensions['.ts'] = (module, filename) => {
   module._compile(output, filename);
 };
 
-const { filterReactionPanelItems, isReactionVisibleInPanel, resolveReactionTargetParagraphIndex } = require('../app/reaction-visibility.ts');
+const { filterReactionPanelItems, isReactionVisibleInPanel } = require('../app/reaction-visibility.ts');
 const { sortEventsByTimestamp, timestampToMillis } = require('../app/experiment-logs/event-utils.ts');
 const { researchRows } = require('../app/experiment-logs/research-csv.ts');
 const readingMapPath = path.resolve(__dirname, '../app/reading-map-reactions.tsx');
@@ -28,32 +28,29 @@ readingMapModule._compile(ts.transpile(fs.readFileSync(readingMapPath, 'utf8'), 
 const { getReadheadScrollCorrection, groupMapReactions, shouldUseReactionPortal } = readingMapModule.exports;
 
 const reader = { senderId: 'participant-b', currentUserId: 'participant-a', readerMode: 'shared' };
-assert.equal(isReactionVisibleInPanel({ ...reader, targetParagraphIndex: 8, furthestReachedParagraphIndex: 3 }), false, 'unreached shared reaction stays hidden');
-assert.equal(isReactionVisibleInPanel({ ...reader, targetParagraphIndex: 3, furthestReachedParagraphIndex: 3 }), true, 'reaction appears on arrival');
-assert.equal(isReactionVisibleInPanel({ ...reader, targetParagraphIndex: 3, furthestReachedParagraphIndex: 8 }), true, 'reached reaction remains visible after moving back');
-assert.equal(isReactionVisibleInPanel({ ...reader, readerMode: 'reading', targetParagraphIndex: 0, furthestReachedParagraphIndex: 8 }), false, 'other participant remains hidden in solo mode');
-assert.equal(isReactionVisibleInPanel({ ...reader, senderId: 'participant-a', targetParagraphIndex: 99, furthestReachedParagraphIndex: 0 }), true, 'own reaction remains visible');
+assert.equal(isReactionVisibleInPanel({ ...reader, targetReadingUnitIndex: 8, currentReadingUnitIndex: 3 }), false, 'unreached shared reaction stays hidden');
+assert.equal(isReactionVisibleInPanel({ ...reader, targetReadingUnitIndex: 3, currentReadingUnitIndex: 3 }), true, 'reaction appears on arrival');
+assert.equal(isReactionVisibleInPanel({ ...reader, targetReadingUnitIndex: 3, currentReadingUnitIndex: 2 }), false, 'reaction hides again after moving back');
+assert.equal(isReactionVisibleInPanel({ ...reader, readerMode: 'reading', targetReadingUnitIndex: 0, currentReadingUnitIndex: 8 }), false, 'other participant remains hidden in solo mode');
+assert.equal(isReactionVisibleInPanel({ ...reader, senderId: 'participant-a', targetReadingUnitIndex: 99, currentReadingUnitIndex: 0 }), true, 'own reaction remains visible');
 
-const normalUnitMap = [0, 0, 1, 2, 2, 3];
-const groupedUnitMap = [0, 1, 2, 3];
-assert.equal(resolveReactionTargetParagraphIndex(4, normalUnitMap), 2, 'reaction unit index maps to its source paragraph');
-assert.equal(resolveReactionTargetParagraphIndex(2, groupedUnitMap), 2, 'reading-unit mapping preserves the target paragraph');
-assert.equal(resolveReactionTargetParagraphIndex(99, normalUnitMap), Number.MAX_SAFE_INTEGER, 'invalid old position fails closed');
+const normalReadingUnitIndex = 3;
+const groupedReadingUnitIndex = 2;
+assert.equal(isReactionVisibleInPanel({ ...reader, targetReadingUnitIndex: 4, currentReadingUnitIndex: normalReadingUnitIndex }), false, 'later unit in the same paragraph remains hidden');
+assert.equal(isReactionVisibleInPanel({ ...reader, targetReadingUnitIndex: groupedReadingUnitIndex, currentReadingUnitIndex: groupedReadingUnitIndex }), true, 'two-sentence mode reveals reaction at its exact unit');
 const panelItems = filterReactionPanelItems([
   { id: 'self-unread', participantId: 'participant-a', paragraphIndex: 99 },
   { id: 'other-unread', participantId: 'participant-b', paragraphIndex: 5, emoji: '😮', comment: 'spoiler' },
-  { id: 'other-reached', participantId: 'participant-b', paragraphIndex: 4, emoji: '💡', comment: 'reached' },
+  { id: 'other-reached', participantId: 'participant-b', paragraphIndex: 3, emoji: '💡', comment: 'reached' },
 ], {
-  currentUserId: 'participant-a', readerMode: 'shared', furthestReachedParagraphIndex: 2,
-  paragraphIndexByReadingUnit: normalUnitMap,
+  currentUserId: 'participant-a', readerMode: 'shared', currentReadingUnitIndex: 3,
 });
 assert.deepEqual(panelItems.map(item => item.id), ['self-unread', 'other-reached'], 'unreached emoji/comment data is absent from the panel array and count');
 const soloItems = filterReactionPanelItems([
   { id: 'self', participantId: 'participant-a', paragraphIndex: 0 },
   { id: 'other', participantId: 'participant-b', paragraphIndex: 0 },
 ], {
-  currentUserId: 'participant-a', readerMode: 'reading', furthestReachedParagraphIndex: 10,
-  paragraphIndexByReadingUnit: normalUnitMap,
+  currentUserId: 'participant-a', readerMode: 'reading', currentReadingUnitIndex: 10,
 });
 assert.deepEqual(soloItems.map(item => item.id), ['self'], 'solo panel contains no other participant reaction');
 const readheadGroups = groupMapReactions([
@@ -90,4 +87,4 @@ assert.equal(resultRows[1][17], 2, 'summary includes emoji-only and commented re
 assert.equal(resultRows[1][18], 1, 'only nonempty comment is counted as commented reaction');
 assert.match(resultRows[1][19], /💡｜TEST-ONLY comment/, 'CSV results include comment body and emoji');
 
-console.log('PASS panel gating, existing Readhead gating, mode-stable targets, own/solo behavior, comment-card reveal modes, timestamp normalization/order, and comment CSV export (26 assertions).');
+console.log('PASS panel gating, existing Readhead gating, mode-stable targets, own/solo behavior, comment-card reveal modes, timestamp normalization/order, and comment CSV export (25 assertions).');

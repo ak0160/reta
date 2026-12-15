@@ -1,30 +1,23 @@
 export type ReactionReaderMode = "reading" | "shared";
 
-export function resolveReactionTargetParagraphIndex(
-  legacyReadingUnitIndex: number,
-  paragraphIndexByReadingUnit: number[],
-) {
-  if (!Number.isInteger(legacyReadingUnitIndex) || legacyReadingUnitIndex < 0) {
-    return Number.MAX_SAFE_INTEGER;
-  }
-  return paragraphIndexByReadingUnit[legacyReadingUnitIndex] ?? Number.MAX_SAFE_INTEGER;
-}
-
 export function isReactionVisibleInPanel({
   senderId,
   currentUserId,
   readerMode,
-  targetParagraphIndex,
-  furthestReachedParagraphIndex,
+  targetReadingUnitIndex,
+  currentReadingUnitIndex,
 }: {
   senderId: string;
   currentUserId: string;
   readerMode: ReactionReaderMode;
-  targetParagraphIndex: number;
-  furthestReachedParagraphIndex: number;
+  targetReadingUnitIndex: number;
+  currentReadingUnitIndex: number;
 }) {
   if (senderId === currentUserId) return true;
-  return readerMode === "shared" && targetParagraphIndex <= furthestReachedParagraphIndex;
+  return readerMode === "shared"
+    && Number.isInteger(targetReadingUnitIndex)
+    && targetReadingUnitIndex >= 0
+    && targetReadingUnitIndex <= currentReadingUnitIndex;
 }
 
 export function filterReactionPanelItems<T extends {
@@ -33,25 +26,20 @@ export function filterReactionPanelItems<T extends {
 }>(reactions: T[], {
   currentUserId,
   readerMode,
-  furthestReachedParagraphIndex,
-  paragraphIndexByReadingUnit,
+  currentReadingUnitIndex,
 }: {
   currentUserId: string;
   readerMode: ReactionReaderMode;
-  furthestReachedParagraphIndex: number;
-  paragraphIndexByReadingUnit: number[];
+  currentReadingUnitIndex: number;
 }) {
   return reactions.filter(reaction => {
-    const targetParagraphIndex = resolveReactionTargetParagraphIndex(
-      reaction.paragraphIndex,
-      paragraphIndexByReadingUnit,
-    );
     return isReactionVisibleInPanel({
       senderId: reaction.participantId,
       currentUserId,
       readerMode,
-      targetParagraphIndex,
-      furthestReachedParagraphIndex,
+      // Firestore stores the zero-based reading-unit index in this legacy field.
+      targetReadingUnitIndex: reaction.paragraphIndex,
+      currentReadingUnitIndex,
     });
   });
 }

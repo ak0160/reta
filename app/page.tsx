@@ -19,6 +19,7 @@ import { autoScrollPixelsPerSecond } from "./auto-scroll-speed";
 import { useAutoScrollPreferences } from "./use-auto-scroll-preferences";
 import { participantColors } from "./participant-colors";
 import FriendsPanel from "./friends-panel";
+import { normalizeGroupHistoryEntry, sortGroupHistory, type GroupHistoryEntry } from "./group-history";
 import GroupWorkSharingPanel from "./group-work-sharing-panel";
 import { getSavedSharedWork, prepareSharedTextWork, inspectTextWorkRemoval, removeTextWorkFromLibrary } from "./group-work-sharing";
 import { dictionary } from "./dictionary";
@@ -656,6 +657,10 @@ function createGroupCode() {
   return Array.from({ length: 6 }, () => {
     return chars[Math.floor(Math.random() * chars.length)];
   }).join("");
+}
+
+function currentTimeMillis() {
+  return Date.now();
 }
 
 function normalizeReadingGroup(
@@ -1636,13 +1641,12 @@ export default function Home() {
   const [groupName, setGroupName] = useState("");
   const [groupCode, setGroupCode] = useState("");
   const [groupError, setGroupError] = useState("");
+  const [groupHistory, setGroupHistory] = useState<GroupHistoryEntry[]>([]);
+  const [groupHistoryError, setGroupHistoryError] = useState("");
+  const [groupHistoryBusyId, setGroupHistoryBusyId] = useState("");
 
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [reactions, setReactions] = useState<Reaction[]>([]);
-  const [reachedReactionProgress, setReachedReactionProgress] = useState<{
-    scopeKey: string;
-    paragraphIndex: number;
-  } | null>(null);
   const [selectedReactionSelection, setSelectedReactionSelection] = useState<{
     scopeKey: string;
     index: number;
@@ -1847,59 +1851,9 @@ export default function Home() {
     return map;
   }, [readingUnits]);
 
-  const paragraphIndexByReadingUnit = useMemo(
-    () => readingUnits.map(unit => unit.paragraphIndex),
-    [readingUnits],
-  );
-
   const currentReadingUnit = readingUnits[currentParagraphIndex];
 
   const activeParagraphIndex = currentReadingUnit?.paragraphIndex ?? 0;
-  const reactionReachScopeKey = authUser && currentGroup
-    ? `reta:reaction-reach:${encodeURIComponent(authUser.uid)}:${encodeURIComponent(currentGroup.id)}:${encodeURIComponent(currentWork.workId)}`
-    : null;
-
-  useEffect(() => {
-    if (!reactionReachScopeKey) {
-      setReachedReactionProgress(null);
-      return;
-    }
-
-    let storedParagraphIndex = -1;
-    try {
-      const rawStored = window.localStorage.getItem(reactionReachScopeKey);
-      const stored = rawStored === null ? Number.NaN : Number(rawStored);
-      if (Number.isInteger(stored) && stored >= 0) storedParagraphIndex = stored;
-    } catch {
-      // Storage can be unavailable in private browsing; current-session gating still works.
-    }
-    setReachedReactionProgress({ scopeKey: reactionReachScopeKey, paragraphIndex: storedParagraphIndex });
-  }, [reactionReachScopeKey]);
-
-  useEffect(() => {
-    if (!reactionReachScopeKey || paragraphs.length === 0 || !currentReadingUnit) return;
-    if (reachedReactionProgress?.scopeKey !== reactionReachScopeKey) return;
-
-    const nextReachedParagraphIndex = Math.max(
-      reachedReactionProgress.paragraphIndex,
-      activeParagraphIndex,
-    );
-    if (nextReachedParagraphIndex === reachedReactionProgress.paragraphIndex) return;
-
-    setReachedReactionProgress({ scopeKey: reactionReachScopeKey, paragraphIndex: nextReachedParagraphIndex });
-    try {
-      window.localStorage.setItem(reactionReachScopeKey, String(nextReachedParagraphIndex));
-    } catch {
-      // Keep the in-memory reached position even if persistent browser storage is unavailable.
-    }
-  }, [
-    reactionReachScopeKey,
-    paragraphs.length,
-    currentReadingUnit,
-    activeParagraphIndex,
-    reachedReactionProgress,
-  ]);
-
   const activeReaderBackground = READING_BACKGROUND_OPTIONS.find(
     option => option.value === readerSettings.background,
   ) ?? READING_BACKGROUND_OPTIONS[1];
@@ -2010,24 +1964,16 @@ export default function Home() {
   }, [reactions, selectedStory, currentWork, currentGroup]);
 
   const reactionPanelItems = useMemo(() => {
-    const furthestReachedParagraphIndex = reachedReactionProgress?.scopeKey === reactionReachScopeKey
-      ? Math.max(reachedReactionProgress.paragraphIndex, activeParagraphIndex)
-      : -1;
-
     return filterReactionPanelItems(visibleReactions, {
       currentUserId: authUser?.uid ?? "",
       readerMode,
-      furthestReachedParagraphIndex,
-      paragraphIndexByReadingUnit,
+      currentReadingUnitIndex: currentParagraphIndex,
     });
   }, [
     visibleReactions,
-    reachedReactionProgress,
-    reactionReachScopeKey,
-    activeParagraphIndex,
+    currentParagraphIndex,
     authUser?.uid,
     readerMode,
-    paragraphIndexByReadingUnit,
   ]);
 
   const useReactionPortal = shouldUseReactionPortal(isImmersive, isTabletPortrait);
@@ -2061,6 +2007,51 @@ export default function Home() {
     const safeName = username.trim().toLowerCase();
 
     return `${encodeURIComponent(safeName)}@shared-reading.local`;
+  };
+
+  const saveGroupHistory = async (group: ReadingGroup) => {
+    if (!authUser) return;
+    try {
+      await setDoc(
+        doc(db, "groupMembershipHistory", authUser.uid, "groups", group.id),
+        {
+          groupId: group.id,
+          name: group.name,
+          code: group.code,
+          createdAt: group.createdAt,
+          lastJoinedAt: currentTimeMillis(),
+        },
+        { merge: true },
+      );
+      setGroupHistoryError("");
+    } catch (error) {
+      // Group membership is already committed. A history write failure must not
+      // turn a successful create/join into a failed join or roll it back.
+      console.error("グループ参加履歴の保存失敗", error);
+      setGroupHistoryError("参加は完了しましたが、グループ履歴を保存できませんでした。");
+    }
+  };
+
+  const handleDeleteGroupHistory = async (entry: GroupHistoryEntry) => {
+    if (!authUser) return;
+    setGroupHistoryError("");
+    try {
+      await deleteDoc(doc(db, "groupMembershipHistory", authUser.uid, "groups", entry.groupId));
+    } catch (error) {
+      console.error("グループ履歴の削除失敗", error);
+      setGroupHistoryError("このグループの履歴を削除できませんでした。");
+    }
+  };
+
+  const handleRejoinGroupHistory = async (entry: GroupHistoryEntry) => {
+    if (groupHistoryBusyId) return;
+    setGroupHistoryBusyId(entry.groupId);
+    setGroupHistoryError("");
+    try {
+      await handleJoinGroup(entry.code, entry.groupId);
+    } finally {
+      setGroupHistoryBusyId("");
+    }
   };
 
   const handleCreateGroup = async () => {
@@ -2165,19 +2156,20 @@ export default function Home() {
 
       setCurrentGroup(createdGroup);
       setGroupCode(createdGroup.code);
+      await saveGroupHistory(createdGroup);
     } catch (error) {
       console.error("グループ作成失敗", error);
       setGroupError("グループを作成できませんでした");
     }
   };
 
-  const handleJoinGroup = async () => {
+  const handleJoinGroup = async (codeOverride?: string, expectedGroupId?: string) => {
     if (!authUser) {
       setGroupError("ログインしてください");
       return;
     }
 
-    const normalizedCode = groupCode.trim().toUpperCase();
+    const normalizedCode = (codeOverride ?? groupCode).trim().toUpperCase();
 
     if (!normalizedCode) {
       setGroupError("参加コードを入力してください");
@@ -2197,6 +2189,10 @@ export default function Home() {
           return;
         }
         groupId = invitation.data().groupId;
+        if (expectedGroupId && groupId !== expectedGroupId) {
+          setGroupError("この履歴のグループ情報を確認できません。参加コードで再確認してください。");
+          return;
+        }
         await setDoc(doc(db, "groupJoinAccess", authUser.uid, "groups", groupId), { code: normalizedCode });
       } else {
         const groupSnapshot = await getDocs(query(collection(db, "groups"), where("code", "==", normalizedCode)));
@@ -2205,6 +2201,10 @@ export default function Home() {
           return;
         }
         groupId = groupSnapshot.docs[0].id;
+        if (expectedGroupId && groupId !== expectedGroupId) {
+          setGroupError("この履歴のグループ情報を確認できません。参加コードで再確認してください。");
+          return;
+        }
       }
       const groupRef = doc(db, "groups", groupId);
 
@@ -2312,6 +2312,7 @@ export default function Home() {
 
       setCurrentGroup(group);
       setGroupCode(group.code);
+      await saveGroupHistory(group);
     } catch (error) {
       console.error("グループ参加失敗", error);
 
@@ -2411,6 +2412,7 @@ export default function Home() {
     setAuthError("");
     setSessionChecked(false);
 
+    let authenticationSucceeded = false;
     try {
       const email = createLoginEmail(username);
       const result = await signInWithEmailAndPassword(
@@ -2418,6 +2420,7 @@ export default function Home() {
         email,
         loginPassword,
       );
+      authenticationSucceeded = true;
 
       const sessionDocRef = doc(db, "activeSessions", result.user.uid);
       const now = Date.now();
@@ -2476,7 +2479,31 @@ export default function Home() {
       setSessionChecked(true);
     } catch (error) {
       console.error(error);
-      setAuthError("利用者名またはパスワードが違います");
+      const errorCode =
+        typeof error === "object" && error !== null && "code" in error
+          ? String(error.code)
+          : "";
+      if (authenticationSucceeded) {
+        // Authentication succeeded, but ReTA could not establish its required
+        // single-browser session. Do not leave an authenticated, half-initialized
+        // state for restoreBrowserSession to misreport as a missing local session.
+        sessionIdRef.current = "";
+        setSessionChecked(false);
+        try {
+          await signOut(auth);
+        } catch (signOutError) {
+          console.error("セッション確立失敗後のログアウト失敗", signOutError);
+        }
+        setAuthError(
+          errorCode === "resource-exhausted"
+            ? "認証には成功しましたが、Firebaseの利用上限に達したためログイン状態を確認できませんでした。時間をおいて再度お試しください"
+            : "認証には成功しましたが、ログイン状態を確認できませんでした。通信状況を確認して、もう一度お試しください",
+        );
+      } else if (errorCode.includes("quota") || errorCode === "resource-exhausted") {
+        setAuthError("Firebaseの利用上限に達したためログインできませんでした。時間をおいて再度お試しください");
+      } else {
+        setAuthError("利用者名またはパスワードが違います");
+      }
     } finally {
       setIsAuthLoading(false);
     }
@@ -4634,6 +4661,27 @@ if (readingSessionHiddenAtRef.current !== null) {
   }, [authChecked, authUser]);
 
   useEffect(() => {
+    if (!authChecked || !authUser) {
+      setGroupHistory([]);
+      setGroupHistoryError("");
+      return;
+    }
+
+    const historyRef = collection(db, "groupMembershipHistory", authUser.uid, "groups");
+    return onSnapshot(historyRef, snapshot => {
+      const entries = snapshot.docs
+        .map(item => normalizeGroupHistoryEntry(item.id, item.data() as Record<string, unknown>))
+        .filter((item): item is GroupHistoryEntry => item !== null);
+      setGroupHistory(sortGroupHistory(entries));
+      setGroupHistoryError("");
+    }, error => {
+      console.error("グループ参加履歴の取得失敗", error);
+      setGroupHistory([]);
+      setGroupHistoryError("参加履歴を取得できませんでした。");
+    });
+  }, [authChecked, authUser?.uid]);
+
+  useEffect(() => {
     if (!authChecked || !authUser || isAuthLoading) return;
     if (sessionChecked || sessionIdRef.current) return;
 
@@ -5277,7 +5325,12 @@ useEffect(() => {
       return;
     }
 
-    const q = query(collection(db, "readingProgress"));
+    // 履歴一覧に必要なのはログイン中の利用者の位置だけなので、
+    // コレクション全体を購読せず本人の文書に絞って読み取る。
+    const q = query(
+      collection(db, "readingProgress"),
+      where("userId", "==", authUser.uid),
+    );
 
     const unsubscribe = onSnapshot(q, async (snapshot) => {
       const candidateProgresses = snapshot.docs
@@ -5285,7 +5338,6 @@ useEffect(() => {
           ...normalizeUserReadingProgress(docData.data()),
           docId: docData.id,
         }))
-        .filter((progress) => progress.userId === authUser.uid)
         .filter((progress) => progress.workId.trim() !== "")
         .filter((progress) => !deletedTextWorkIdsRef.current.has(progress.workId));
 
@@ -6634,6 +6686,75 @@ useEffect(() => {
               </button>
             </section>
           </div>
+
+          <section className="mt-7 rounded-3xl border border-[#e9e4dd] bg-[#fffefa] p-5">
+            <div>
+              <p className="text-[11px] font-bold tracking-[0.18em] text-[#a6445a]">
+                RECENT GROUPS
+              </p>
+              <h2 className="mt-1 text-lg font-bold text-gray-900">参加したグループ</h2>
+              <p className="mt-1 text-sm leading-relaxed text-gray-500">
+                以前参加したグループにもう一度参加できます。
+              </p>
+            </div>
+
+            {groupHistoryError && (
+              <p role="status" className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-600">
+                {groupHistoryError}
+              </p>
+            )}
+
+            {groupHistory.length === 0 ? (
+              <p className="mt-4 rounded-2xl border border-dashed border-[#e8dfd8] bg-white px-4 py-5 text-center text-sm text-gray-500">
+                まだ参加したグループはありません
+              </p>
+            ) : (
+              <ul className="mt-4 max-h-72 space-y-3 overflow-y-auto pr-1">
+                {groupHistory.map(entry => (
+                  <li key={entry.groupId}>
+                    <div className="flex flex-col gap-3 rounded-2xl border border-[#eee3df] bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+                      <button
+                        type="button"
+                        onClick={() => void handleRejoinGroupHistory(entry)}
+                        disabled={Boolean(groupHistoryBusyId)}
+                        className="min-w-0 flex-1 text-left disabled:cursor-wait"
+                        aria-label={`${entry.name}に再参加`}
+                      >
+                        <span className="block truncate text-base font-bold text-gray-900">{entry.name}</span>
+                        <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
+                          <span>参加コード <strong className="font-bold tracking-[0.18em] text-[#a6445a]">{entry.code}</strong></span>
+                          <span>最終参加：{entry.lastJoinedAt === null
+                            ? "日時不明"
+                            : new Date(entry.lastJoinedAt).toLocaleString("ja-JP", {
+                              year: "numeric", month: "numeric", day: "numeric",
+                              hour: "2-digit", minute: "2-digit",
+                            })}</span>
+                        </span>
+                      </button>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleRejoinGroupHistory(entry)}
+                          disabled={Boolean(groupHistoryBusyId)}
+                          className="min-h-10 rounded-xl bg-[#bf596f] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#aa465d] disabled:opacity-50"
+                        >
+                          {groupHistoryBusyId === entry.groupId ? "参加中…" : "再参加"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteGroupHistory(entry)}
+                          disabled={Boolean(groupHistoryBusyId)}
+                          className="min-h-10 rounded-xl border border-gray-200 px-3 py-2 text-xs font-semibold text-gray-500 transition hover:border-gray-300 hover:text-gray-800 disabled:opacity-50"
+                        >
+                          履歴から削除
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
 
           {groupError && (
             <p className="mt-5 rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-500">

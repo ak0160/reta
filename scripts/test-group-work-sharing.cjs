@@ -6,6 +6,15 @@ const Module = require('node:module');
 const ts = require('typescript');
 const { initializeApp, deleteApp } = require('firebase/app');
 const { getFirestore, connectFirestoreEmulator, doc, collection, getDocFromServer, getDocs, setDoc, updateDoc, deleteDoc, onSnapshot, query, where, runTransaction, terminate } = require('firebase/firestore');
+// Resolve TypeScript imports made by app/group-work-sharing.ts when this Node.js
+// test runner loads the source directly. Production code is built by Next.js.
+require.extensions['.ts'] = (module, filename) => {
+  const source = fs.readFileSync(filename, 'utf8');
+  module._compile(ts.transpile(source, {
+    module: ts.ModuleKind.CommonJS,
+    target: ts.ScriptTarget.ES2020,
+  }), filename);
+};
 const project = 'demo-reta-sharing';
 const base = `http://127.0.0.1:8787/v1/projects/${project}/databases/(default)/documents`;
 const sourceFile = path.resolve(__dirname, '../app/group-work-sharing.ts');
