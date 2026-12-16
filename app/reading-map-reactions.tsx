@@ -24,6 +24,72 @@ export function groupMapReactions(reactions: MapReaction[], currentIndex: number
   return groups;
 }
 
+export type MapReactionCluster = {
+  anchorIndex: number;
+  paragraphIndexes: number[];
+  items: MapReaction[];
+  percent: number;
+};
+
+export function clusterMapReactionGroups(
+  groups: Map<number, MapReaction[]>,
+  getPercent: (index: number) => number,
+  trackExtent: number,
+  vertical: boolean,
+  minGapPixels = 38,
+): MapReactionCluster[] {
+  const extent = Math.max(trackExtent, 1);
+  const entries = [...groups].map(([index, items]) => {
+    const progress = Math.min(100, Math.max(0, getPercent(index)));
+    return {
+      index,
+      items,
+      progress,
+      position: vertical ? progress : 100 - progress,
+    };
+  }).sort((left, right) => left.position - right.position || left.index - right.index);
+
+  const clusters: Array<MapReactionCluster & { position: number; firstPosition: number }> = [];
+  for (const entry of entries) {
+    const last = clusters[clusters.length - 1];
+    const closeToClusterStart = last
+      && Math.abs(entry.position - last.firstPosition) * extent / 100 <= minGapPixels;
+
+    if (!last || !closeToClusterStart) {
+      clusters.push({
+        anchorIndex: entry.index,
+        paragraphIndexes: [entry.index],
+        items: [...entry.items],
+        percent: entry.progress,
+        position: entry.position,
+        firstPosition: entry.position,
+      });
+      continue;
+    }
+
+    last.anchorIndex = Math.min(last.anchorIndex, entry.index);
+    last.paragraphIndexes.push(entry.index);
+    last.items.push(...entry.items);
+    const previousCount = last.paragraphIndexes.length - 1;
+    last.percent = (last.percent * previousCount + entry.progress) / last.paragraphIndexes.length;
+    last.position = (last.position * previousCount + entry.position) / last.paragraphIndexes.length;
+  }
+
+  return clusters.map(cluster => ({
+    anchorIndex: cluster.anchorIndex,
+    paragraphIndexes: cluster.paragraphIndexes.sort((left, right) => left - right),
+    items: [...cluster.items].sort((left, right) => right.createdAt - left.createdAt),
+    percent: cluster.percent,
+  }));
+}
+
+export function getSafeMarkerPercent(percent: number, trackExtent: number, markerHalfSize = 18) {
+  const progress = Math.min(100, Math.max(0, percent));
+  if (!Number.isFinite(trackExtent) || trackExtent <= markerHalfSize * 2) return 50;
+  const edgePercent = markerHalfSize / trackExtent * 100;
+  return Math.min(100 - edgePercent, Math.max(edgePercent, progress));
+}
+
 export function getReadheadScrollCorrection(
   targetTop: number,
   targetBottom: number,
@@ -45,23 +111,44 @@ export default function ReadingMapReactions({ reactions, currentIndex, getPercen
   currentIndex: number;
   getPercent: (index: number) => number;
   children: ReactNode;
-  onSelectionChange?: (paragraphIndex: number | null) => void;
+  onSelectionChange?: (selection: { anchorIndex: number; paragraphIndexes: number[] } | null) => void;
   showInlineNote?: boolean;
 }) {
   const [selected, setSelected] = useState<number | null>(null);
+  const [trackExtent, setTrackExtent] = useState(0);
   const wrapper = useRef<HTMLDivElement>(null);
+  const track = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const id = useId();
   const groups = useMemo(() => groupMapReactions(reactions, currentIndex), [reactions, currentIndex]);
-  const active = selected === null ? undefined : groups.get(selected);
-  const open = !!active?.length;
+  const clusters = useMemo(
+    () => clusterMapReactionGroups(groups, getPercent, trackExtent || 600, vertical),
+    [groups, getPercent, trackExtent, vertical],
+  );
+  const active = selected === null ? undefined : clusters.find(cluster => cluster.anchorIndex === selected);
+  const open = !!active?.items.length;
   const close = (returnFocus = false) => {
     setSelected(null);
     onSelectionChange?.(null);
     if (returnFocus) trigger.current?.focus({ preventScroll: true });
   };
+
+  useEffect(() => {
+    const element = track.current;
+    if (!element) return;
+    const measure = () => {
+      const rect = element.getBoundingClientRect();
+      const nextExtent = vertical ? rect.height : rect.width;
+      if (nextExtent > 0) setTrackExtent(current => Math.abs(current - nextExtent) > 1 ? nextExtent : current);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [vertical]);
 
   useEffect(() => {
     if (!open) return;
@@ -142,24 +229,32 @@ export default function ReadingMapReactions({ reactions, currentIndex, getPercen
     event.stopPropagation();
     if (event.key === "Escape") { event.preventDefault(); close(true); }
   }}>
-    <div className="reta-map-track relative rounded-full">
+    <div ref={track} className="reta-map-track relative rounded-full">
       {children}
-      {Array.from(groups, ([index, items]) => <button
-        key={index}
+      {clusters.map(cluster => {
+        const { anchorIndex, paragraphIndexes, items } = cluster;
+        const selectedCluster = selected === anchorIndex;
+        const position = vertical ? cluster.percent : 100 - cluster.percent;
+        const safePosition = getSafeMarkerPercent(position, trackExtent || 600);
+        return <button
+        key={anchorIndex}
         type="button"
-        className={`reta-map-heart${selected === index ? " is-selected" : ""}`}
-        style={vertical ? { top: `${getPercent(index)}%` } : { left: `${100 - getPercent(index)}%` }}
-        aria-label={`${index + 1}区切り目のリアクション ${items.length}件を表示`}
+        className={`reta-map-heart${selectedCluster ? " is-selected" : ""}`}
+        style={vertical
+          ? { top: `${safePosition}%` }
+          : { left: `${safePosition}%` }}
+        aria-label={`${paragraphIndexes.length > 1 ? "近接する" : `${anchorIndex + 1}区切り目の`}リアクション ${items.length}件を表示`}
         aria-haspopup="dialog"
-        aria-expanded={selected === index}
-        aria-controls={selected === index ? id : undefined}
+        aria-expanded={selectedCluster}
+        aria-controls={selectedCluster ? id : undefined}
         onClick={event => {
           trigger.current = event.currentTarget;
-          const next = selected === index ? null : index;
+          const next = selectedCluster ? null : anchorIndex;
           setSelected(next);
-          onSelectionChange?.(next);
+          onSelectionChange?.(next === null ? null : { anchorIndex, paragraphIndexes });
         }}
-      ><span aria-hidden="true">♥</span>{items.length > 1 && <span className="reta-map-heart-count" aria-hidden="true">{items.length}</span>}</button>)}
+      ><span aria-hidden="true">♥</span>{items.length > 1 && <span className="reta-map-heart-count" aria-hidden="true">{items.length}</span>}</button>;
+      })}
     </div>
     {showInlineNote && open && selected !== null && <section
       ref={card}
@@ -171,19 +266,20 @@ export default function ReadingMapReactions({ reactions, currentIndex, getPercen
       role="dialog"
       aria-labelledby={`${id}-title`}
       className="reta-map-reaction-card reta-map-inline-note"
-      style={vertical ? { top: `calc(${getPercent(selected)}% + 40px)` } : undefined}
+      style={vertical ? { top: `calc(${active.percent}% + 40px)` } : undefined}
     >
       <div className="reta-map-reaction-card-header">
-        <h3 id={`${id}-title`}>{selected + 1}区切り目 <span>· {active.length}件</span></h3>
+        <h3 id={`${id}-title`}>{active.paragraphIndexes.length > 1 ? "近接するリアクション" : `${active.anchorIndex + 1}区切り目`} <span>· {active.items.length}件</span></h3>
         <button ref={closeButton} type="button" onClick={() => close(true)} aria-label="リアクションを閉じる">×</button>
       </div>
-      <ul>{active.map((reaction, index) => <li
+      <ul>{active.items.map((reaction, index) => <li
         key={reaction.id || `${reaction.createdAt}-${index}`}
         data-reaction-id={reaction.id}
         data-reaction-sender-id={reaction.participantId}
         data-reaction-paragraph-index={reaction.paragraphIndex}
       >
         <div className="reta-map-reaction-author"><span className="reta-map-reaction-emoji">{reaction.emoji}</span><span>{reaction.participantName || "利用者"}</span></div>
+        {active.paragraphIndexes.length > 1 && <p className="reta-map-reaction-location">{reaction.paragraphIndex + 1}区切り目</p>}
         {reaction.comment.trim() && <p>{reaction.comment}</p>}
       </li>)}</ul>
     </section>}

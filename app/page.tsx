@@ -1649,7 +1649,8 @@ export default function Home() {
   const [reactions, setReactions] = useState<Reaction[]>([]);
   const [selectedReactionSelection, setSelectedReactionSelection] = useState<{
     scopeKey: string;
-    index: number;
+    anchorIndex: number;
+    paragraphIndexes: number[];
   } | null>(null);
   const [userReadingProgresses, setUserReadingProgresses] = useState<
     UserReadingProgress[]
@@ -1978,11 +1979,15 @@ export default function Home() {
 
   const useReactionPortal = shouldUseReactionPortal(isImmersive, isTabletPortrait);
   const reactionCardScopeKey = `${authUser?.uid ?? ""}:${currentGroup?.id ?? ""}:${currentWork.workId}:${selectedStory}:${layoutMode}:${readerMode}`;
-  const selectedReactionIndex = selectedReactionSelection?.scopeKey === reactionCardScopeKey
-    ? selectedReactionSelection.index
+  const selectedReactionIndexes = selectedReactionSelection?.scopeKey === reactionCardScopeKey
+    ? selectedReactionSelection.paragraphIndexes
     : null;
-  const handleReactionSelectionChange = useCallback((index: number | null) => {
-    setSelectedReactionSelection(index === null ? null : { scopeKey: reactionCardScopeKey, index });
+  const handleReactionSelectionChange = useCallback((selection: { anchorIndex: number; paragraphIndexes: number[] } | null) => {
+    setSelectedReactionSelection(selection === null ? null : {
+      scopeKey: reactionCardScopeKey,
+      anchorIndex: selection.anchorIndex,
+      paragraphIndexes: selection.paragraphIndexes,
+    });
   }, [reactionCardScopeKey]);
 
   useEffect(() => {
@@ -1990,15 +1995,16 @@ export default function Home() {
   }, [authUser?.uid, currentGroup?.id, currentWork.workId, selectedStory, layoutMode, readerMode]);
 
   const selectedPortalReactions = useMemo(() => {
-    if (!useReactionPortal || readerMode !== "shared" || selectedReactionIndex === null) return [];
+    if (!useReactionPortal || readerMode !== "shared" || selectedReactionIndexes === null) return [];
+    const selectedIndexes = new Set(selectedReactionIndexes);
     return visibleReactions.filter(reaction =>
-      reaction.paragraphIndex === selectedReactionIndex
+      selectedIndexes.has(reaction.paragraphIndex)
       && reaction.paragraphIndex <= currentParagraphIndex,
     );
   }, [
     useReactionPortal,
     readerMode,
-    selectedReactionIndex,
+    selectedReactionIndexes,
     visibleReactions,
     currentParagraphIndex,
   ]);
@@ -7154,7 +7160,7 @@ useEffect(() => {
         </header>
 
         <div className="reta-reader-grid grid gap-3 sm:gap-5 lg:grid-cols-[minmax(0,1fr)_260px] lg:items-start">
-          <section className={`reta-reader-card overflow-hidden rounded-2xl border border-[#eee3df] bg-[#fffdfa] shadow-[0_14px_34px_rgba(30,41,59,0.07)] sm:rounded-[1.75rem] ${layoutMode === "horizontal" ? "is-horizontal" : ""}`}>
+          <section className={`reta-reader-card overflow-hidden rounded-2xl border border-[#eee3df] bg-[#fffdfa] shadow-[0_14px_34px_rgba(30,41,59,0.07)] sm:rounded-[1.75rem] ${layoutMode === "horizontal" ? "is-horizontal" : ""} ${!isImmersive && layoutMode === "horizontal" && !useReactionPortal && selectedReactionIndexes !== null ? "is-reaction-card-open" : ""}`}>
             <div className="reta-reader-card-heading border-b border-gray-100 px-5 py-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -7468,7 +7474,7 @@ useEffect(() => {
                 <div className="reta-readhead-status">
                   <span className="flex min-w-0 items-center gap-2">
                     <span className="font-semibold">Readhead</span>
-                    <span className="truncate">{currentParagraphIndex + 1} / {readingUnits.length} 区切り</span>
+                    <span className="reta-readhead-unit-count">{currentParagraphIndex + 1} / {readingUnits.length} 区切り</span>
                   </span>
                   <span className="flex shrink-0 items-center gap-2">
                     <span>{readingPercent}%</span>
@@ -7524,11 +7530,12 @@ useEffect(() => {
                       participant.id !== participantId &&
                       participant.name !== (username || "asuma"),
                   )
-                  .map((participant) => {
+                  .map((participant, participantIndex) => {
                     const percent = getMapPercent(
                       participant.paragraphIndex,
                       readingUnits.length,
                     );
+                    const readheadEdge = percent <= 8 ? "start" : percent >= 92 ? "end" : "middle";
                     const participantColor = colorsForParticipant(participant.id);
                     const panelColor = readerSettings.background === "dark" ? "#222222"
                       : readerSettings.background === "sepia" ? "#F2E5CD"
@@ -7537,11 +7544,13 @@ useEffect(() => {
                     return (
                       <div
                         key={participant.id}
+                        data-readhead-label-lane={participantIndex}
+                        data-readhead-edge={readheadEdge}
                         className="reta-map-participant absolute flex flex-col items-center"
                         style={{
                           ...(layoutMode === "horizontal"
-                            ? { top: `${percent}%`, left: "-4px", transform: "translateY(-50%)" }
-                            : { left: `${100 - percent}%`, transform: "translateX(-50%)" }),
+                            ? { top: `min(max(8px, ${percent}%), calc(100% - 8px))`, left: "-4px", transform: "translateY(-50%)" }
+                            : { left: `min(max(8px, ${100 - percent}%), calc(100% - 8px))`, transform: "translateX(-50%)" }),
                         }}
                         title={`${participant.name}：${
                           participant.paragraphIndex + 1
@@ -7549,14 +7558,14 @@ useEffect(() => {
                       >
                         <div className="reta-map-dot rounded-full" style={{ backgroundColor: colorsForParticipant(participant.id).dot }} />
                         <div
-                          className="reta-map-name max-w-14 truncate text-[0.6rem] text-gray-600"
+                          className="reta-map-name text-[0.6rem] text-gray-600"
                           style={layoutMode === "horizontal" ? {
                             backgroundColor: `color-mix(in srgb, ${participantColor.dot} 22%, ${panelColor})`,
                             borderColor: participantColor.dot,
                             color: readerSettings.background === "dark" ? "#FFFFFF" : participantColor.text,
                           } : undefined}
                         >
-                          {getDisplayName(participant.name)}
+                          {participant.name.trim() || "名前なし"}
                         </div>
                       </div>
                     );
@@ -7564,13 +7573,19 @@ useEffect(() => {
 
                 {readerMode === "shared" && participantId && readingUnits.length > 0 && (
                   <div
+                    data-readhead-label-lane={visibleParticipants.filter(
+                      participant => participant.readerMode !== "reading"
+                        && participant.id !== participantId
+                        && participant.name !== (username || "asuma"),
+                    ).length}
+                    data-readhead-edge={currentParagraphIndex <= 1 ? "start" : currentParagraphIndex >= readingUnits.length - 2 ? "end" : "middle"}
                     className="reta-map-participant reta-map-self absolute flex flex-col items-center"
                     style={{
                       ...(layoutMode === "horizontal" ? {
-                        top: `${readingUnits.length <= 1 ? 0 : (currentParagraphIndex / (readingUnits.length - 1)) * 100}%`,
+                        top: `min(max(8px, ${readingUnits.length <= 1 ? 0 : (currentParagraphIndex / (readingUnits.length - 1)) * 100}%), calc(100% - 8px))`,
                         left: "-4px", transform: "translateY(-50%)",
                       } : {
-                        left: `calc(100% - ${readingUnits.length <= 1 ? 0 : (currentParagraphIndex / (readingUnits.length - 1)) * 100}%)`,
+                        left: `min(max(8px, calc(100% - ${readingUnits.length <= 1 ? 0 : (currentParagraphIndex / (readingUnits.length - 1)) * 100}%)), calc(100% - 8px))`,
                         transform: "translateX(-50%)",
                       }),
                     }}
@@ -7578,14 +7593,14 @@ useEffect(() => {
                   >
                     <div className="reta-map-dot rounded-full bg-blue-400" />
                     <div
-                      className="reta-map-name max-w-14 truncate text-[0.6rem] text-gray-600"
+                      className="reta-map-name text-[0.6rem] text-gray-600"
                       style={layoutMode === "horizontal" ? {
                         backgroundColor: `color-mix(in srgb, #60a5fa 22%, ${readerSettings.background === "dark" ? "#222222" : readerSettings.background === "sepia" ? "#F2E5CD" : readerSettings.background === "white" ? "#ffffff" : "#fffdfa"})`,
                         borderColor: "#60a5fa",
                         color: readerSettings.background === "dark" ? "#FFFFFF" : "#713f12",
                       } : undefined}
                     >
-                      {getDisplayName(username || "asuma")}
+                      {(username || "asuma").trim() || "名前なし"}
                     </div>
                   </div>
                 )}
@@ -8062,6 +8077,7 @@ useEffect(() => {
                 <div className="reta-immersive-comment-author" style={{ color: readerSettings.background === "dark" ? "#ffffff" : color.text }}>
                   <span className="reta-immersive-comment-dot" style={{ backgroundColor: color.dot }} aria-hidden="true" />
                   <span>{reaction.participantName || "利用者"}</span>
+                  <span className="reta-immersive-comment-location">{reaction.paragraphIndex + 1}区切り目</span>
                   <span className="reta-immersive-comment-emoji" aria-hidden="true">{reaction.emoji}</span>
                 </div>
                 {reaction.comment.trim() && <p className="reta-immersive-comment-text">{reaction.comment}</p>}

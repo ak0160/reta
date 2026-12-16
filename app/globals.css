@@ -3768,3 +3768,145 @@ rt {
     font-size: 0.58rem;
   }
 }
+
+/* Keep the readhead header and all participant labels legible in narrow rails. */
+.reta-workspace .reta-readhead-toolbar {
+  flex: 0 0 auto;
+  min-width: 0;
+  overflow: visible;
+}
+
+.reta-workspace .reta-readhead-status {
+  min-width: 0;
+  align-items: flex-start;
+  line-height: 1.35;
+}
+
+.reta-workspace .reta-readhead-status > span:first-child {
+  min-width: 0;
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+.reta-workspace .reta-readhead-unit-count {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
+  font-variant-numeric: tabular-nums;
+}
+
+.reta-workspace .reta-map-name {
+  width: max-content;
+  max-width: min(9rem, 30vw);
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-overflow: clip;
+  line-height: 1.3;
+  background: color-mix(in srgb, #ffffff 88%, #f1e7e4);
+  border: 1px solid rgb(120 106 109 / 18%);
+  border-radius: 999px;
+  padding: 0.12rem 0.38rem;
+  z-index: 4;
+}
+
+.reta-workspace .reta-map-participant:not(.reta-map-self)[data-readhead-label-lane="1"] .reta-map-name {
+  bottom: 2.2rem;
+}
+
+.reta-workspace .reta-map-participant:not(.reta-map-self)[data-readhead-label-lane="2"] .reta-map-name {
+  bottom: 3.3rem;
+}
+
+.reta-workspace .reta-horizontal-readhead .reta-map-name {
+  left: 1rem !important;
+  width: calc(100% - 1.35rem) !important;
+  max-width: none !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  overflow-wrap: anywhere;
+  text-overflow: clip !important;
+  transform: translateY(calc(-50% + var(--reta-readhead-label-offset, 0px)));
+  border-radius: 0.55rem;
+}
+
+.reta-workspace .reta-horizontal-readhead [data-readhead-label-lane="0"] .reta-map-name {
+  --reta-readhead-label-offset: -1.25rem;
+}
+
+.reta-workspace .reta-horizontal-readhead [data-readhead-label-lane="2"] .reta-map-name {
+  --reta-readhead-label-offset: 1.25rem;
+}
+
+.reta-workspace .reta-immersive-comment-location {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: rgb(120 106 109 / 9%);
+  padding: 0.08rem 0.3rem;
+  color: inherit;
+  font-size: 0.58rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+@media (max-width: 1024px) and (any-pointer: coarse) {
+  .reta-workspace.is-immersive:not(.is-horizontal-immersive) .reta-reader-card:not(.is-horizontal) > .reta-reading-map {
+    height: clamp(7.5rem, 18dvh, 9rem);
+    max-height: clamp(7.5rem, 18dvh, 9rem) !important;
+    min-height: 7.5rem !important;
+  }
+
+  .reta-workspace.is-immersive:not(.is-horizontal-immersive) .reta-reader-card:not(.is-horizontal) > .reta-reader-body {
+    padding-bottom: calc(clamp(7.5rem, 18dvh, 9rem) + env(safe-area-inset-bottom)) !important;
+  }
+
+  .reta-workspace.is-immersive:not(.is-horizontal-immersive) .reta-readhead-details {
+    overflow: visible;
+  }
+
+  .reta-workspace .reta-horizontal-readhead .reta-map-name {
+    font-size: 0.62rem;
+    padding: 0.08rem 0.25rem;
+  }
+}
+
+/* Edge labels stay inside the readhead even when a reader is at 0% or 100%. */
+.reta-workspace .reta-map-participant[data-readhead-edge="start"] .reta-map-name {
+  right: 0;
+  left: auto;
+  text-align: right;
+}
+
+.reta-workspace .reta-map-participant[data-readhead-edge="end"] .reta-map-name {
+  right: auto;
+  left: 0;
+  text-align: left;
+}
+
+.reta-workspace .reta-horizontal-readhead [data-readhead-edge="start"][data-readhead-label-lane="0"] .reta-map-name { --reta-readhead-label-offset: 1.25rem; }
+.reta-workspace .reta-horizontal-readhead [data-readhead-edge="start"][data-readhead-label-lane="1"] .reta-map-name { --reta-readhead-label-offset: 2.5rem; }
+.reta-workspace .reta-horizontal-readhead [data-readhead-edge="start"][data-readhead-label-lane="2"] .reta-map-name { --reta-readhead-label-offset: 3.75rem; }
+.reta-workspace .reta-horizontal-readhead [data-readhead-edge="end"][data-readhead-label-lane="0"] .reta-map-name { --reta-readhead-label-offset: -3.75rem; }
+.reta-workspace .reta-horizontal-readhead [data-readhead-edge="end"][data-readhead-label-lane="1"] .reta-map-name { --reta-readhead-label-offset: -2.5rem; }
+.reta-workspace .reta-horizontal-readhead [data-readhead-edge="end"][data-readhead-label-lane="2"] .reta-map-name { --reta-readhead-label-offset: -1.25rem; }
+
+/* In normal horizontal reading, keep the inline detail card inside the viewport. */
+.reta-workspace:not(.is-immersive) .reta-reader-card.is-horizontal > .reta-horizontal-readhead {
+  position: relative;
+  z-index: 3;
+  overflow: visible;
+}
+
+.reta-workspace:not(.is-immersive) .reta-reader-card.is-horizontal.is-reaction-card-open {
+  overflow: visible;
+}
+
+.reta-workspace .reta-horizontal-readhead .reta-map-reaction-card {
+  top: 0.5rem;
+  right: calc(100% + 0.5rem);
+  left: auto !important;
+  width: min(20rem, calc(100vw - var(--reta-side-map-width, 7.5rem) - 2rem));
+  max-height: min(40dvh, 18rem);
+}

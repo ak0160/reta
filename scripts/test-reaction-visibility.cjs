@@ -25,7 +25,13 @@ readingMapModule._compile(ts.transpile(fs.readFileSync(readingMapPath, 'utf8'), 
   target: ts.ScriptTarget.ES2020,
   jsx: ts.JsxEmit.ReactJSX,
 }), readingMapPath);
-const { getReadheadScrollCorrection, groupMapReactions, shouldUseReactionPortal } = readingMapModule.exports;
+const {
+  clusterMapReactionGroups,
+  getReadheadScrollCorrection,
+  getSafeMarkerPercent,
+  groupMapReactions,
+  shouldUseReactionPortal,
+} = readingMapModule.exports;
 
 const reader = { senderId: 'participant-b', currentUserId: 'participant-a', readerMode: 'shared' };
 assert.equal(isReactionVisibleInPanel({ ...reader, targetReadingUnitIndex: 8, currentReadingUnitIndex: 3 }), false, 'unreached shared reaction stays hidden');
@@ -58,6 +64,26 @@ const readheadGroups = groupMapReactions([
   { id: 'unreached', paragraphIndex: 8, emoji: '😮', comment: 'spoiler', createdAt: 2 },
 ], 3);
 assert.deepEqual([...readheadGroups.keys()], [2], 'existing Readhead marker grouping continues to hide unreached items');
+const reactionClusters = clusterMapReactionGroups(groupMapReactions([
+  { id: 'duplicate-post-1', participantId: 'same-reader', paragraphIndex: 1, emoji: '❤️', comment: 'first', createdAt: 100 },
+  { id: 'duplicate-post-2', participantId: 'same-reader', paragraphIndex: 1, emoji: '❤️', comment: 'second', createdAt: 101 },
+  { id: 'nearby-post', participantId: 'other-reader', paragraphIndex: 2, emoji: '❤️', comment: '', createdAt: 102 },
+  { id: 'far-post', participantId: 'other-reader', paragraphIndex: 8, emoji: '❤️', comment: '', createdAt: 103 },
+  { id: 'unreached-post', participantId: 'other-reader', paragraphIndex: 9, emoji: '❤️', comment: '', createdAt: 104 },
+], 8), index => index * 2, 1000, true);
+assert.equal(reactionClusters.length, 2, 'nearby reached positions collapse to one marker while far positions remain separate');
+assert.deepEqual(reactionClusters[0].paragraphIndexes, [1, 2], 'cluster keeps the source reading-unit indexes');
+assert.deepEqual(reactionClusters[0].items.map(item => item.id).sort(), [
+  'duplicate-post-1', 'duplicate-post-2', 'nearby-post',
+], 'render aggregation preserves every actual reaction document, including repeated same-user posts');
+assert.equal(reactionClusters[1].items[0].id, 'far-post', 'unreached reaction is never included in a cluster');
+const horizontalClusters = clusterMapReactionGroups(groupMapReactions([
+  { id: 'h1', paragraphIndex: 1, emoji: '💗', comment: '', createdAt: 1 },
+  { id: 'h2', paragraphIndex: 2, emoji: '💗', comment: '', createdAt: 2 },
+], 2), index => index * 2, 1000, false);
+assert.equal(horizontalClusters.length, 1, 'horizontal-track proximity uses physical screen distance as well');
+assert.equal(getSafeMarkerPercent(0, 400), 4.5, 'start markers stay fully inside the track');
+assert.equal(getSafeMarkerPercent(100, 400), 95.5, 'end markers stay fully inside the track');
 assert.equal(getReadheadScrollCorrection(220, 320, 100, 280), 40, 'a card below the tablet readhead viewport is scrolled into view');
 assert.equal(getReadheadScrollCorrection(80, 180, 100, 280), -20, 'a card above the tablet readhead viewport is scrolled into view');
 assert.equal(getReadheadScrollCorrection(120, 220, 100, 280), 0, 'an already visible card does not move the readhead');
@@ -87,4 +113,4 @@ assert.equal(resultRows[1][17], 2, 'summary includes emoji-only and commented re
 assert.equal(resultRows[1][18], 1, 'only nonempty comment is counted as commented reaction');
 assert.match(resultRows[1][19], /💡｜TEST-ONLY comment/, 'CSV results include comment body and emoji');
 
-console.log('PASS panel gating, existing Readhead gating, mode-stable targets, own/solo behavior, comment-card reveal modes, timestamp normalization/order, and comment CSV export (25 assertions).');
+console.log('PASS reaction reach gating, on-screen marker clustering, preserved individual posts, safe edge positions, existing Readhead behavior, comment display modes, timestamp ordering, and CSV export.');
