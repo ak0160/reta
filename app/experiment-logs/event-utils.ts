@@ -33,6 +33,27 @@ export function timestampToMillis(value: unknown): number | undefined {
   return undefined;
 }
 
+/** Reads historical reply-event aliases without changing the stored Firestore document. */
+export function normalizeReplyEventFields(raw: Record<string, unknown>) {
+  if (raw.type !== "reaction_reply_post" && raw.type !== "reaction_reply_delete") return {};
+  const pickString = (...values: unknown[]) => values.find((value): value is string => typeof value === "string");
+  return {
+    replyComment: pickString(raw.replyComment, raw.comment),
+    replyAuthorName: pickString(raw.replyAuthorName, raw.userName, raw.username, raw.participantName),
+    replyReactionAuthorName: pickString(raw.replyReactionAuthorName, raw.reactionAuthorName),
+    replyReactionEmoji: pickString(raw.replyReactionEmoji, raw.reactionEmoji),
+    replyReactionComment: pickString(raw.replyReactionComment, raw.reactionComment),
+    scopeWorkId: pickString(raw.scopeWorkId),
+  };
+}
+
+export function replyFieldsFromSavedReply(raw: Record<string, unknown>) {
+  return {
+    replyComment: typeof raw.comment === "string" ? raw.comment : undefined,
+    replyAuthorName: typeof raw.userName === "string" ? raw.userName : undefined,
+  };
+}
+
 export function sortEventsByTimestamp<T extends { createdAt?: unknown }>(items: T[]) {
   return items
     .map((event, originalIndex) => ({ event, originalIndex, time: timestampToMillis(event.createdAt) }))

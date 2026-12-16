@@ -3300,6 +3300,120 @@ rt {
   max-height: min(35dvh, 16rem);
 }
 
+.reta-reaction-replies {
+  margin-top: 0.5rem;
+  border-top: 1px solid rgba(191, 89, 111, 0.14);
+  padding-top: 0.4rem;
+  font-size: 0.78rem;
+}
+
+.reta-reaction-replies-toggle {
+  display: flex;
+  width: 100%;
+  min-height: 2rem;
+  align-items: center;
+  justify-content: space-between;
+  color: #a6445a;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-align: left;
+}
+
+.reta-reaction-replies-body {
+  max-height: min(15rem, 34dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.25rem 0 0.2rem 0.65rem;
+  border-left: 2px solid #f1d5dc;
+}
+
+.reta-reaction-reply {
+  margin: 0.35rem 0;
+  border-radius: 0.7rem;
+  background: rgba(255, 255, 255, 0.72);
+  padding: 0.45rem 0.55rem;
+  color: #4b4143;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.reta-reaction-reply-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.55rem;
+  color: #65575a;
+  font-size: 0.68rem;
+}
+
+.reta-reaction-reply-meta time {
+  color: #75696b;
+}
+
+.reta-reaction-reply-meta button {
+  margin-left: auto;
+  color: #a6445a;
+  text-decoration: underline;
+}
+
+.reta-reaction-reply > p {
+  margin-top: 0.2rem;
+  white-space: pre-wrap;
+}
+
+.reta-reaction-replies-muted,
+.reta-reaction-replies-error {
+  padding: 0.3rem 0;
+  font-size: 0.72rem;
+}
+
+.reta-reaction-replies-muted { color: #6b6264; }
+.reta-reaction-replies-error { color: #a6445a; }
+
+.reta-reaction-reply-form {
+  display: flex;
+  align-items: end;
+  gap: 0.45rem;
+  padding-top: 0.35rem;
+}
+
+.reta-reaction-reply-form textarea {
+  min-width: 0;
+  flex: 1;
+  resize: vertical;
+  border: 1px solid #e9d9d9;
+  border-radius: 0.7rem;
+  background: #fffdfa;
+  padding: 0.5rem 0.6rem;
+  color: #403638;
+  font: inherit;
+  font-size: 0.76rem;
+  outline: none;
+}
+
+.reta-reaction-reply-form textarea:focus-visible {
+  border-color: #bf596f;
+  box-shadow: 0 0 0 2px rgba(191, 89, 111, 0.15);
+}
+
+.reta-reaction-reply-form > button {
+  min-height: 2.2rem;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: #bf596f;
+  padding: 0.45rem 0.85rem;
+  color: #fff;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.reta-reaction-reply-form > button:disabled,
+.reta-reaction-reply-meta button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 .reta-workspace .reta-horizontal-readhead .reta-map-legend {
   flex: 0 0 auto;
   justify-content: center;

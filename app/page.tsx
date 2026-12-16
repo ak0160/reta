@@ -3,6 +3,8 @@
 import { parseProofreadText, resolveTextReadingFormat, type TextReadingFormat } from "./text-reading-format";
 import ReadingMapReactions, { shouldUseReactionPortal } from "./reading-map-reactions";
 import { filterReactionPanelItems } from "./reaction-visibility";
+import ReactionReplies from "./reaction-replies";
+import { reactionReplyEventDetails, reactionReplyEventDocumentId, type ReactionReplyActivity } from "./reaction-reply-model";
 import ReaderNameBadges from "./reader-name-badges";
 import AutoScrollControls from "./auto-scroll-controls";
 import ReadingSettingsPanel from "./reading-settings-panel";
@@ -152,6 +154,8 @@ type ReadingEventType =
   | "dictionary_lookup"
   | "reader_name_display"
   | "reaction_display"
+  | "reaction_reply_post"
+  | "reaction_reply_delete"
   | "reading_backtrack"
   | "readhead_move"
   | "auto_scroll_speed_change"
@@ -198,6 +202,16 @@ type ReadingEventDetails = {
   settingsAfter?: ReaderSettings;
   reactionEmoji?: string;
   reactionComment?: string;
+  replyId?: string;
+  replyComment?: string;
+  replyAuthorName?: string;
+  replyReactionAuthorName?: string;
+  replyReactionEmoji?: string;
+  replyReactionComment?: string;
+  scopeWorkId?: string;
+  workTitle?: string;
+  readerMode?: ReaderMode;
+  featureVersion?: string;
 };
 
 type ReadingEventContext = {
@@ -207,6 +221,7 @@ type ReadingEventContext = {
   layoutMode?: LayoutMode;
   groupId?: string;
   createdAt?: number;
+  eventDocumentId?: string;
 };
 
 type ReadingEvent = {
@@ -3843,12 +3858,12 @@ void saveReadingEvent("layout_change", {
     options?: ReadingEventDetails,
     context?: ReadingEventContext,
   ) => {
-    if (!authUser) return;
+    if (!authUser) return false;
 
     const sessionId = context?.sessionId ?? readingSessionIdRef.current;
     const unitsLength = readingUnitsLengthRef.current;
 
-    if (!sessionId || (unitsLength <= 0 && context?.percent === undefined)) return;
+    if (!sessionId || (unitsLength <= 0 && context?.percent === undefined)) return false;
 
     const safeIndex = Math.max(
       0,
@@ -3870,7 +3885,12 @@ void saveReadingEvent("layout_change", {
       ...options,
     };
 
-    await addDoc(collection(db, "readingEvents"), event);
+    if (context?.eventDocumentId) {
+      await setDoc(doc(db, "readingEvents", context.eventDocumentId), event);
+    } else {
+      await addDoc(collection(db, "readingEvents"), event);
+    }
+    return true;
   };
 
   const scanVisibleReadingDisplay = () => {
@@ -6042,6 +6062,18 @@ useEffect(() => {
     }
   };
 
+  const handleReactionReplyActivity = useCallback(async (activity: ReactionReplyActivity) => {
+    return saveReadingEvent(activity.type, {
+      ...reactionReplyEventDetails(activity),
+    }, {
+      sessionId: activity.sessionId,
+      groupId: activity.groupId,
+      paragraphIndex: currentParagraphIndexRef.current,
+      createdAt: activity.createdAt,
+      eventDocumentId: reactionReplyEventDocumentId(activity.type, activity.replyId),
+    });
+  }, [saveReadingEvent]);
+
   const fetchWikiMeaning = async (word: string) => {
     const trimmedWord = word.trim();
 
@@ -8030,6 +8062,7 @@ useEffect(() => {
                             {reaction.comment}
                           </div>
                         )}
+                        {readerMode === "shared" && currentGroup && authUser && <ReactionReplies key={`${reaction.id}:${currentGroup.id}:${currentWork.workId}:${readerMode}`} db={db} groupId={currentGroup.id} sessionId={readingSessionIdRef.current ?? ""} workId={currentWork.workId} scopeWorkId={reaction.workId || reaction.storyKey || currentWork.workId} reactionId={reaction.id} paragraphIndex={reaction.paragraphIndex} workTitle={reaction.workTitle || currentWork.title} readerMode={readerMode} reactionAuthorName={reaction.participantName} reactionEmoji={reaction.emoji} reactionComment={reaction.comment} userId={authUser.uid} userName={username} onActivity={handleReactionReplyActivity} />}
                       </div>
                     ))}
                   </div>
@@ -8081,6 +8114,7 @@ useEffect(() => {
                   <span className="reta-immersive-comment-emoji" aria-hidden="true">{reaction.emoji}</span>
                 </div>
                 {reaction.comment.trim() && <p className="reta-immersive-comment-text">{reaction.comment}</p>}
+                {currentGroup && authUser && <ReactionReplies key={`${reaction.id}:${currentGroup.id}:${currentWork.workId}:${readerMode}`} db={db} groupId={currentGroup.id} sessionId={readingSessionIdRef.current ?? ""} workId={currentWork.workId} scopeWorkId={reaction.workId || reaction.storyKey || currentWork.workId} reactionId={reaction.id} paragraphIndex={reaction.paragraphIndex} workTitle={reaction.workTitle || currentWork.title} readerMode={readerMode} reactionAuthorName={reaction.participantName} reactionEmoji={reaction.emoji} reactionComment={reaction.comment} userId={authUser.uid} userName={username} onActivity={handleReactionReplyActivity} />}
               </article>;
             })}
           </section>
@@ -8384,6 +8418,7 @@ useEffect(() => {
                                 {reaction.comment}
                               </div>
                             )}
+                            {readerMode === "shared" && currentGroup && authUser && <ReactionReplies key={`${reaction.id}:${currentGroup.id}:${currentWork.workId}:${readerMode}`} db={db} groupId={currentGroup.id} sessionId={readingSessionIdRef.current ?? ""} workId={currentWork.workId} scopeWorkId={reaction.workId || reaction.storyKey || currentWork.workId} reactionId={reaction.id} paragraphIndex={reaction.paragraphIndex} workTitle={reaction.workTitle || currentWork.title} readerMode={readerMode} reactionAuthorName={reaction.participantName} reactionEmoji={reaction.emoji} reactionComment={reaction.comment} userId={authUser.uid} userName={username} onActivity={handleReactionReplyActivity} />}
                           </div>
                         ))
                       )}

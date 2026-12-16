@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { collection, getDocs, query, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
 import { db } from "../firebase";
 import { accountKey, csvDateTime, jstDate, researchRows, toCsv, type ResearchSession, type ResearchTable } from "./research-csv";
 import { READING_BACKGROUND_OPTIONS, READING_FONT_LABELS, READING_HIGHLIGHT_LABELS, type ReaderSettings, type ReadingHighlight } from "../reading-settings";
-import { sortEventsByTimestamp, timestampToMillis } from "./event-utils";
+import { normalizeReplyEventFields, replyFieldsFromSavedReply, sortEventsByTimestamp, timestampToMillis } from "./event-utils";
+import { reactionReplyCollectionPath } from "../reaction-reply-model";
 
 type ReadingSession = ResearchSession;
 
@@ -36,6 +37,16 @@ type ReadingEvent = {
   targetUserId?: string;
   targetPosition?: number;
   reactionId?: string;
+  replyId?: string;
+  replyComment?: string;
+  replyAuthorName?: string;
+  replyReactionAuthorName?: string;
+  replyReactionEmoji?: string;
+  replyReactionComment?: string;
+  scopeWorkId?: string;
+  workTitle?: string;
+  readerMode?: string;
+  featureVersion?: string;
   senderId?: string;
   recipientId?: string;
   firstDisplay?: boolean;
@@ -62,9 +73,40 @@ type ReadingEvent = {
 
 const normalizeReadingEvent = (id: string, raw: Record<string, unknown>): ReadingEvent => ({
   ...raw,
+  ...normalizeReplyEventFields(raw),
   id,
   createdAt: timestampToMillis(raw.createdAt),
 }) as ReadingEvent;
+
+async function fillMissingReplyBodies(events: ReadingEvent[]) {
+  const missing = new Map<string, ReadingEvent[]>();
+  for (const event of events) {
+    if ((event.type !== "reaction_reply_post" && event.type !== "reaction_reply_delete")
+      || (typeof event.replyComment === "string" && event.replyComment.trim())
+      || !event.groupId || !event.reactionId || !event.replyId) continue;
+    const scopeWorkId = event.scopeWorkId || event.workId;
+    if (!scopeWorkId) continue;
+    const path = `${reactionReplyCollectionPath(event.groupId, scopeWorkId, event.reactionId)}/${event.replyId}`;
+    const list = missing.get(path) ?? [];
+    list.push(event);
+    missing.set(path, list);
+  }
+  await Promise.all([...missing.entries()].map(async ([path, relatedEvents]) => {
+    try {
+      const snapshot = await getDoc(doc(db, path));
+      if (!snapshot.exists()) return;
+      const fields = replyFieldsFromSavedReply(snapshot.data());
+      if (typeof fields.replyComment !== "string") return;
+      for (const event of relatedEvents) {
+        event.replyComment = fields.replyComment;
+        if (!event.replyAuthorName && fields.replyAuthorName) event.replyAuthorName = fields.replyAuthorName;
+      }
+    } catch {
+      // Historical reply lookup is best-effort; existing event details remain visible.
+    }
+  }));
+  return events;
+}
 
 const getEventLabel = (type?: string) => {
   switch (type) {
@@ -76,6 +118,10 @@ const getEventLabel = (type?: string) => {
       return "読書位置";
     case "reaction":
       return "リアクション";
+    case "reaction_reply_post":
+      return "リアクション返信";
+    case "reaction_reply_delete":
+      return "リアクション返信削除";
     case "visibility_hidden":
       return "タブ離脱";
     case "visibility_visible":
@@ -225,6 +271,16 @@ const getEventDetailsLabel = (event: ReadingEvent) => {
   if (event.targetParagraphIndex !== undefined) details.push(`対象段落 ${event.targetParagraphIndex + 1}`);
   if (event.targetUserId) details.push(`対象UID ${event.targetUserId}`);
   if (event.reactionId) details.push(`リアクションID ${event.reactionId}`);
+  if (event.scopeWorkId) details.push(`返信スコープ作品ID ${event.scopeWorkId}`);
+  if (event.replyAuthorName) details.push(`返信者 ${event.replyAuthorName}`);
+  if (event.replyId) details.push(`返信ID ${event.replyId}`);
+  if (event.replyReactionAuthorName || event.replyReactionEmoji) {
+    details.push(`返信先 ${event.replyReactionAuthorName ?? "投稿者不明"} ${event.replyReactionEmoji ?? ""}`);
+  }
+  if (event.replyReactionComment) details.push(`返信先コメント ${event.replyReactionComment}`);
+  if (event.workTitle) details.push(`作品名 ${event.workTitle}`);
+  if (event.readerMode) details.push(`読書モード ${event.readerMode === "shared" ? "共有読み" : "一人読み"}`);
+  if (event.featureVersion) details.push(`機能版 ${event.featureVersion}`);
   if (event.senderId || event.recipientId) details.push(`送信者 ${event.senderId ?? "?"} → 受信者 ${event.recipientId ?? "?"}`);
   if (event.bookmarkSlot !== undefined) details.push(`しおり ${event.bookmarkSlot}`);
   if (event.speedBefore !== undefined || event.speedAfter !== undefined) {
@@ -297,9 +353,9 @@ export default function ExperimentLogsPage() {
 
       const snapshot = await getDocs(eventQuery);
 
-      const loadedEvents = sortEventsByTimestamp(snapshot.docs.map((document) =>
+      const loadedEvents = await fillMissingReplyBodies(sortEventsByTimestamp(snapshot.docs.map((document) =>
         normalizeReadingEvent(document.id, document.data()),
-      ));
+      )));
 
       if (requestId === eventRequestRef.current) setEvents(loadedEvents);
     } catch (loadError) {
@@ -352,11 +408,11 @@ export default function ExperimentLogsPage() {
   const downloadCsv = () => {
     if (!selectedSession || isEventLoading || events.length === 0) return;
     const headers = [
-      "日時（日本時間）", "日時（Unixミリ秒）", "参加者", "参加者UID", "イベント種類", "イベント種別コード",
+      "実験回ID（手入力）", "日時（日本時間）", "日時（Unixミリ秒）", "参加者", "参加者UID", "イベント種類", "イベント種別コード",
       "イベントID", "セッションID", "作品名", "著者", "作品ID", "作品種類", "作品URL", "読書モード",
       "段落インデックス（0始まり）", "進捗（%）", "レイアウト", "グループID", "リアクション", "コメント",
       "操作", "移動元段落", "移動先段落", "対象段落", "移動距離", "しおり番号", "辞書開始時刻", "辞書終了時刻",
-      "操作開始時刻（Unixミリ秒）", "操作終了時刻（Unixミリ秒）", "所要時間ms", "対象参加者UID", "対象読書位置", "リアクションID", "送信者UID",
+      "操作開始時刻（Unixミリ秒）", "操作終了時刻（Unixミリ秒）", "所要時間ms", "対象参加者UID", "対象読書位置", "リアクションID", "返信ID", "返信スコープ作品ID", "返信者名", "返信先投稿者名", "返信先絵文字", "返信先コメント", "返信内容", "作品名（イベント記録）", "読書モード", "機能版", "送信者UID",
       "受信者UID", "セッション内初回表示", "速度", "変更前速度", "変更後速度", "タブ非表示時刻（Unixミリ秒）", "タブ復帰時刻（Unixミリ秒）",
       "非表示時間ms", "変更前読書方法", "変更後読書方法", "変更前レイアウト", "変更後レイアウト", "画面幅", "画面高さ",
       "変更前画面幅", "変更前画面高さ", "画面向き", "変更前画面向き", "変更設定項目",
@@ -364,14 +420,14 @@ export default function ExperimentLogsPage() {
       "セッション開始日時（日本時間）", "セッション終了日時（日本時間）", "イベント記録（JSON）", "セッション記録（JSON）",
     ];
     const rows = events.map(event => [
-      csvDateTime(event.createdAt), event.createdAt, selectedSession.username, event.userId ?? selectedSession.userId,
+      experimentId.trim(), csvDateTime(event.createdAt), event.createdAt, selectedSession.username, event.userId ?? selectedSession.userId,
       getEventLabel(event.type), event.type, event.id, event.sessionId ?? selectedSession.id,
       selectedSession.title, selectedSession.author, selectedSession.workId, selectedSession.workType,
       selectedSession.sourceUrl, selectedSession.mode, event.paragraphIndex, event.percent, event.layoutMode,
       event.groupId, event.reactionEmoji, event.reactionComment,
       event.action, event.fromParagraphIndex, event.toParagraphIndex, event.targetParagraphIndex, event.movementDistance,
       event.bookmarkSlot, event.lookupStartedAt, event.lookupEndedAt, event.operationStartedAt, event.operationEndedAt,
-      event.durationMs, event.targetUserId, event.targetPosition, event.reactionId, event.senderId, event.recipientId,
+      event.durationMs, event.targetUserId, event.targetPosition, event.reactionId, event.replyId, event.scopeWorkId, event.replyAuthorName, event.replyReactionAuthorName, event.replyReactionEmoji, event.replyReactionComment, event.replyComment, event.workTitle, event.readerMode, event.featureVersion, event.senderId, event.recipientId,
       event.firstDisplay, event.speed, event.speedBefore, event.speedAfter, event.hiddenAt, event.resumedAt,
       event.hiddenDurationMs, event.fromMode, event.toMode, event.fromLayout, event.toLayout, event.viewportWidth,
       event.viewportHeight, event.previousViewportWidth, event.previousViewportHeight, event.orientation,
@@ -409,6 +465,7 @@ export default function ExperimentLogsPage() {
           const snapshot = await getDocs(query(collection(db, "readingEvents"), where("sessionId", "in", ids)));
           recordedEvents.push(...snapshot.docs.map(item => normalizeReadingEvent(item.id, item.data())));
         }
+        await fillMissingReplyBodies(recordedEvents);
       }
       downloadFile(researchRows(table, id, selected, recordedEvents), `reta-${table}-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}.csv`);
       setExportMessage(`${selected.length}件のセッションを出力しました。手入力欄はNumbersで記入してください。`);
@@ -447,6 +504,7 @@ export default function ExperimentLogsPage() {
           ...snapshot.docs.map(item => normalizeReadingEvent(item.id, item.data()))
         );
       }
+      await fillMissingReplyBodies(recordedEvents);
 
       const addSheet = (name: string, rows: unknown[][]) => {
         const sheet = workbook.addWorksheet(name);
@@ -506,8 +564,7 @@ export default function ExperimentLogsPage() {
       addSheet("操作履歴", [
         [...headers, "操作", "イベント種別", "移動元段落", "移動先段落", "対象段落", "移動距離", "しおり番号",
           "辞書開始時刻（Unixミリ秒）", "辞書終了時刻（Unixミリ秒）", "所要時間ms", "操作開始時刻（Unixミリ秒）", "操作終了時刻（Unixミリ秒）",
-          "対象参加者UID", "対象読書位置", "リアクションID",
-          "送信者UID", "受信者UID", "セッション内初回表示", "速度", "変更前速度", "変更後速度", "非表示時間ms",
+          "対象参加者UID", "対象読書位置", "リアクションID", "返信ID", "返信スコープ作品ID", "返信者名", "返信先投稿者名", "返信先絵文字", "返信先コメント", "作品名（イベント記録）", "読書モード", "返信内容", "機能版", "送信者UID", "受信者UID", "セッション内初回表示", "速度", "変更前速度", "変更後速度", "非表示時間ms",
           "タブ非表示時刻（Unixミリ秒）", "タブ復帰時刻（Unixミリ秒）", "変更前読書方法", "変更後読書方法", "変更前レイアウト", "変更後レイアウト", "画面幅", "画面高さ", "画面向き",
           "変更設定項目", "設定変更前（JSON）", "設定変更後（JSON）", "ハイライトカラー変更前", "ハイライトカラー変更後", "段落間隔変更前", "段落間隔変更後",
           "絵文字", "コメント", "イベントID"],
@@ -529,6 +586,16 @@ export default function ExperimentLogsPage() {
             event.targetUserId ?? "",
             event.targetPosition ?? "",
             event.reactionId ?? "",
+            event.replyId ?? "",
+            event.scopeWorkId ?? "",
+            event.replyAuthorName ?? "",
+            event.replyReactionAuthorName ?? "",
+            event.replyReactionEmoji ?? "",
+            event.replyReactionComment ?? "",
+            event.workTitle ?? "",
+            event.readerMode ?? "",
+            event.replyComment ?? "",
+            event.featureVersion ?? "",
             event.senderId ?? "",
             event.recipientId ?? "",
             event.firstDisplay ?? "",
@@ -1023,8 +1090,8 @@ export default function ExperimentLogsPage() {
                                 <div>
                                   <p className="text-sm font-bold text-gray-800">
                                     {getEventLabel(event.type)}
-                                    {event.reactionEmoji
-                                      ? ` ${event.reactionEmoji}`
+                                    {(event.reactionEmoji || event.replyReactionEmoji)
+                                      ? ` ${event.reactionEmoji || event.replyReactionEmoji}`
                                       : ""}
                                     {event.type === "reaction" && (
                                       <span className="ml-2 text-xs font-medium text-gray-500">
@@ -1037,6 +1104,15 @@ export default function ExperimentLogsPage() {
                                     <p className="mt-2 max-w-2xl whitespace-pre-wrap break-words rounded-xl border border-[#eed5d8] bg-white px-3 py-2 text-sm leading-relaxed text-gray-700">
                                       {event.reactionComment}
                                     </p>
+                                  )}
+
+                                  {(event.type === "reaction_reply_post" || event.type === "reaction_reply_delete") && (
+                                    <div className="mt-2 max-w-2xl space-y-1 rounded-xl border border-[#eed5d8] bg-white px-3 py-2 text-sm leading-relaxed text-gray-700">
+                                      {event.replyReactionAuthorName && <p className="font-semibold">{event.replyReactionAuthorName}さんのリアクション{event.replyReactionEmoji ? ` ${event.replyReactionEmoji}` : ""}（区切り {event.targetParagraphIndex !== undefined ? event.targetParagraphIndex + 1 : "不明"}）への返信</p>}
+                                      {event.replyReactionComment && <p className="whitespace-pre-wrap break-words text-xs text-gray-500">元のコメント：{event.replyReactionComment}</p>}
+                                      <p className="whitespace-pre-wrap break-words">{event.type === "reaction_reply_delete" ? "削除された返信：" : "返信内容："}{event.replyComment ?? "（本文記録なし）"}</p>
+                                      {event.replyAuthorName && <p className="text-xs text-gray-500">返信者：{event.replyAuthorName}</p>}
+                                    </div>
                                   )}
 
                                   <p className="mt-1 text-xs text-gray-500">

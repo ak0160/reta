@@ -41,8 +41,21 @@ type ResearchEvent = {
   paragraphIndex?: number;
   targetParagraphIndex?: number;
   layoutMode?: string;
+  groupId?: string;
+  workId?: string;
   reactionEmoji?: string;
   reactionComment?: string;
+  reactionId?: string;
+  replyId?: string;
+  replyComment?: string;
+  replyAuthorName?: string;
+  replyReactionAuthorName?: string;
+  replyReactionEmoji?: string;
+  replyReactionComment?: string;
+  featureVersion?: string;
+  workTitle?: string;
+  readerMode?: string;
+  userId?: string;
 };
 
 export type ResearchTable = "conditions" | "results" | "survey";
@@ -89,19 +102,27 @@ export function researchRows(table: ResearchTable, experimentId: string, session
     [...headers, "集中できた（1〜5）", "楽しかった（1〜5）", "一緒に読んでいると感じた（1〜5）", "他者の情報で気が散った（1〜5）", "操作が分かりやすかった（1〜5）", "また使いたい（1〜5）", "良かった点", "改善してほしい点"],
     ...sessions.map(s => [...identity(s), "", "", "", "", "", "", "", ""]),
   ];
-  const counts = new Map<string, { reactions: number; comments: number; commentDetails: ResearchEvent[] }>();
+  const counts = new Map<string, { reactions: number; comments: number; replies: number; replyDeletes: number; commentDetails: ResearchEvent[]; replyDetails: ResearchEvent[] }>();
   for (const event of events) {
-    if (!event.sessionId || event.type !== "reaction") continue;
-    const count = counts.get(event.sessionId) ?? { reactions: 0, comments: 0, commentDetails: [] };
-    count.reactions += 1;
-    if (typeof event.reactionComment === "string" && event.reactionComment.trim()) {
-      count.comments += 1;
-      count.commentDetails.push(event);
+    if (!event.sessionId) continue;
+    const count = counts.get(event.sessionId) ?? { reactions: 0, comments: 0, replies: 0, replyDeletes: 0, commentDetails: [], replyDetails: [] };
+    if (event.type === "reaction") {
+      count.reactions += 1;
+      if (typeof event.reactionComment === "string" && event.reactionComment.trim()) {
+        count.comments += 1;
+        count.commentDetails.push(event);
+      }
+    } else if (event.type === "reaction_reply_post") {
+      count.replies += 1;
+      count.replyDetails.push(event);
+    } else if (event.type === "reaction_reply_delete") {
+      count.replyDeletes += 1;
+      count.replyDetails.push(event);
     }
     counts.set(event.sessionId, count);
   }
   return [
-    [...headers, "作品名", "作品ID", "記録上の読書モード", "開始日時（日本時間）", "終了日時（日本時間）", "終了記録", "実読書時間（秒・記録値）", "開始進捗（%）", "終了進捗（%・記録値）", "記録されたリアクション数", "コメント付きリアクション数", "コメント内容（日時・段落・絵文字・本文）", "中断・トラブル（手入力）"],
+    [...headers, "作品名", "作品ID", "記録上の読書モード", "開始日時（日本時間）", "終了日時（日本時間）", "終了記録", "実読書時間（秒・記録値）", "開始進捗（%）", "終了進捗（%・記録値）", "記録されたリアクション数", "コメント付きリアクション数", "コメント内容（日時・段落・絵文字・本文）", "返信投稿イベント数", "返信削除イベント数", "返信内容（日時・操作・返信者・対象リアクション・対象コメント・返信本文）", "中断・トラブル（手入力）"],
     ...sessions.map(s => [...identity(s), s.title, s.workId, s.mode === "shared" ? "共有" : s.mode === "solo" ? "ひとり" : "",
       csvDateTime(s.startedAt), csvDateTime(s.endedAt), s.endedAt == null ? "終了未記録" : "終了記録あり",
       s.activeDurationMs == null ? "" : s.activeDurationMs / 1000, s.startPercent, s.endPercent,
@@ -120,6 +141,11 @@ export function researchRows(table: ResearchTable, experimentId: string, session
               : "位置未記録";
           return `${csvDateTime(event.createdAt)}｜${position}｜${event.reactionEmoji ?? ""}｜${event.reactionComment ?? ""}`;
         })
+        .join("\n"),
+      counts.get(s.id)?.replies ?? 0, counts.get(s.id)?.replyDeletes ?? 0,
+      (counts.get(s.id)?.replyDetails ?? [])
+        .sort((a, b) => (a.createdAt ?? Number.MAX_SAFE_INTEGER) - (b.createdAt ?? Number.MAX_SAFE_INTEGER))
+        .map(event => `${csvDateTime(event.createdAt)}｜${event.type === "reaction_reply_delete" ? "削除" : "投稿"}｜参加者UID ${event.userId ?? ""}｜返信者 ${event.replyAuthorName ?? ""}｜作品 ${event.workTitle ?? s.title ?? ""}｜読書モード ${event.readerMode ?? s.mode ?? "不明"}｜区切り${Number.isInteger(event.targetParagraphIndex) ? event.targetParagraphIndex! + 1 : "不明"}｜リアクションID ${event.reactionId ?? ""}｜返信ID ${event.replyId ?? ""}｜返信先 ${event.replyReactionAuthorName ?? ""} ${event.replyReactionEmoji ?? ""}｜元コメント ${event.replyReactionComment ?? ""}｜返信内容 ${event.replyComment ?? ""}`)
         .join("\n"), ""]),
   ];
 }
