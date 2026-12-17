@@ -7617,7 +7617,7 @@ useEffect(() => {
               className={`reta-reading-map border-t border-gray-100 px-6 py-5 ${layoutMode === "horizontal" ? "reta-horizontal-readhead" : ""}`}
               style={isImmersive || layoutMode === "horizontal" ? {
                 backgroundColor: readerSettings.background === "dark" ? "#222222"
-                  : readerSettings.background === "sepia" ? "#F2E5CD"
+                  : readerSettings.background === "sepia" ? "#F8F2E5"
                     : readerSettings.background === "white" ? "#ffffff" : "#fffdfa",
                 color: readerSettings.background === "dark" ? "#ffffff" : "#59454b",
               } : undefined}
@@ -7704,7 +7704,7 @@ useEffect(() => {
                     const readheadEdge = percent <= 8 ? "start" : percent >= 92 ? "end" : "middle";
                     const participantColor = colorsForParticipant(participant.id);
                     const panelColor = readerSettings.background === "dark" ? "#222222"
-                      : readerSettings.background === "sepia" ? "#F2E5CD"
+                      : readerSettings.background === "sepia" ? "#F8F2E5"
                         : readerSettings.background === "white" ? "#ffffff" : "#fffdfa";
 
                     return (
@@ -7761,7 +7761,7 @@ useEffect(() => {
                     <div
                       className="reta-map-name text-[0.6rem] text-gray-600"
                       style={layoutMode === "horizontal" ? {
-                        backgroundColor: `color-mix(in srgb, #60a5fa 22%, ${readerSettings.background === "dark" ? "#222222" : readerSettings.background === "sepia" ? "#F2E5CD" : readerSettings.background === "white" ? "#ffffff" : "#fffdfa"})`,
+                        backgroundColor: `color-mix(in srgb, #60a5fa 22%, ${readerSettings.background === "dark" ? "#222222" : readerSettings.background === "sepia" ? "#F8F2E5" : readerSettings.background === "white" ? "#ffffff" : "#fffdfa"})`,
                         borderColor: "#60a5fa",
                         color: readerSettings.background === "dark" ? "#FFFFFF" : "#713f12",
                       } : undefined}

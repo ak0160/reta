@@ -69,7 +69,7 @@ export const READING_BACKGROUND_OPTIONS: Array<{
 }> = [
   { value: "white", label: "ホワイト", color: "#ffffff", text: "#111827" },
   { value: "ivory", label: "アイボリー", color: "#fffdfa", text: "#111827" },
-  { value: "sepia", label: "セピア", color: "#F2E5CD", text: "#59432D" },
+  { value: "sepia", label: "セピア", color: "#F8F2E5", text: "#59432D" },
   { value: "dark", label: "ブラック", color: "#222222", text: "#FFFFFF" },
 ];
 
