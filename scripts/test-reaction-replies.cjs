@@ -54,7 +54,7 @@ assert.equal(isReplyAllowedByReadingPosition(4, 4, 'reading', 'other', 'me'), fa
 const source = fs.readFileSync(path.join(__dirname, '../app/reaction-replies.tsx'), 'utf8');
 assert.match(source, /if \(!comment \|\| !userId \|\| busyRef\.current\) return/);
 assert.match(source, /busyRef\.current = true/);
-assert.match(source, /if \(reply\.userId !== userId/);
+assert.match(source, /if \(\(reply\.userId !== userId/);
 assert.match(source, /subscribeToReplyThread\(db, itemsPath/);
 assert.match(source, /return unsubscribe/);
 

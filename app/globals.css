@@ -3371,6 +3371,56 @@ rt {
 .reta-reaction-replies-muted { color: #6b6264; }
 .reta-reaction-replies-error { color: #a6445a; }
 
+.reta-moderation-menu {
+  position: absolute;
+  z-index: 30;
+  inset-block-start: 0.35rem;
+  inset-inline-end: 0.35rem;
+}
+.reta-moderation-menu-trigger {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  border: 1px solid rgb(166 68 90 / 16%);
+  border-radius: 999px;
+  background: #fffdfa;
+  color: #715f62;
+  font-size: 1.15rem;
+  line-height: 1;
+}
+.reta-moderation-menu-trigger:hover,
+.reta-moderation-menu-trigger:focus-visible {
+  border-color: #d8899a;
+  color: #a6445a;
+  outline: none;
+}
+.reta-moderation-menu-popover {
+  position: absolute;
+  inset-block-start: calc(100% + 0.35rem);
+  inset-inline-end: 0;
+  display: grid;
+  min-width: 12rem;
+  gap: 0.2rem;
+  padding: 0.35rem;
+  border: 1px solid #eed5d8;
+  border-radius: 0.9rem;
+  background: #fffdfa;
+  box-shadow: 0 10px 28px rgb(64 54 56 / 16%);
+}
+.reta-moderation-menu-popover button {
+  border: 0;
+  border-radius: 0.6rem;
+  background: transparent;
+  padding: 0.55rem 0.7rem;
+  color: #403638;
+  text-align: start;
+  font-size: 0.78rem;
+}
+.reta-moderation-menu-popover button:hover,
+.reta-moderation-menu-popover button:focus-visible { background: #fff1f2; outline: none; }
+.reta-moderation-menu-popover button.is-danger { color: #a12f46; }
+
 .reta-reaction-reply-form {
   display: flex;
   align-items: end;

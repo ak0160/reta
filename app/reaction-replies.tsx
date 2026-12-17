@@ -3,13 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   collection,
-  deleteDoc,
   doc,
   onSnapshot,
+  runTransaction,
   setDoc,
   type Firestore,
 } from "firebase/firestore";
 import { normalizeReactionReply, reactionReplyCollectionPath, sortReactionReplies, type ReactionReply, type ReactionReplyActivity } from "./reaction-reply-model";
+import ReactionModerationMenu from "./reaction-moderation-menu";
 
 function formatReplyDate(timestamp: number) {
   if (!Number.isFinite(timestamp) || timestamp <= 0) return "日時不明";
@@ -29,7 +30,7 @@ function subscribeToReplyThread(db: Firestore, path: string, subscriber: ReplySu
     entry = { subscribers, stop: () => undefined };
     threadSubscriptions.set(path, entry);
     entry.stop = onSnapshot(collection(db, path), snapshot => {
-      const next = sortReactionReplies(snapshot.docs.map(item => normalizeReactionReply(item.id, item.data())));
+      const next = sortReactionReplies(snapshot.docs.map(item => normalizeReactionReply(item.id, item.data())).filter(item => !item.isDeleted));
       subscribers.forEach(listener => listener.next(next));
     }, () => subscribers.forEach(listener => listener.error()));
   }
@@ -56,10 +57,13 @@ export default function ReactionReplies({
   workTitle,
   readerMode,
   reactionAuthorName,
+  reactionAuthorId,
   reactionEmoji,
   reactionComment,
+  reactionSessionId,
   userId,
   userName,
+  isAdmin,
   onActivity,
 }: {
   db: Firestore;
@@ -73,10 +77,13 @@ export default function ReactionReplies({
   workTitle: string;
   readerMode: "reading" | "shared";
   reactionAuthorName: string;
+  reactionAuthorId: string;
   reactionEmoji: string;
   reactionComment: string;
+  reactionSessionId?: string;
   userId: string;
   userName: string;
+  isAdmin?: boolean;
   onActivity: (activity: ReactionReplyActivity) => Promise<boolean>;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -134,6 +141,7 @@ export default function ReactionReplies({
         userName: userName.trim() || "名前なし",
         comment,
         createdAt,
+        sessionId,
         featureVersion: "reaction-replies-v1",
       });
       setDraft("");
@@ -141,6 +149,11 @@ export default function ReactionReplies({
         type: "reaction_reply_post", replyId: replyRef.id, reactionId, paragraphIndex, comment, createdAt,
         workId, scopeWorkId, workTitle, groupId, sessionId, readerMode, replyAuthorName: userName.trim() || "名前なし",
         reactionAuthorName, reactionEmoji, reactionComment,
+        reactionSessionId,
+        actingUserId: userId,
+        actingUserName: userName.trim() || "名前なし",
+        originalAuthorId: reactionAuthorId,
+        isAdminAction: false,
       };
       try {
         const recorded = await onActivity(activity);
@@ -161,17 +174,42 @@ export default function ReactionReplies({
   };
 
   const remove = async (reply: ReactionReply) => {
-    if (reply.userId !== userId || busyRef.current) return;
+    if ((reply.userId !== userId && !isAdmin) || busyRef.current) return;
+    if (!window.confirm("この返信を削除しますか？削除後も研究記録として保管され、一般参加者には表示されません。")) return;
     busyRef.current = true;
     setBusy(true);
     setError("");
     setLogNotice("");
     try {
-      await deleteDoc(doc(collection(db, itemsPath), reply.id));
+      const replyRef = doc(collection(db, itemsPath), reply.id);
+      const archiveRef = doc(collection(db, "moderationArchives"));
+      let deletedAt = 0;
+      const isAdminAction = isAdmin === true && reply.userId !== userId;
+      await runTransaction(db, async transaction => {
+        const snapshot = await transaction.get(replyRef);
+        if (!snapshot.exists() || snapshot.data().isDeleted === true) throw new Error("この返信はすでに削除されています。");
+        const original = snapshot.data();
+        if (original.userId !== userId && !isAdmin) throw new Error("この返信を削除する権限がありません。");
+        deletedAt = currentTimeMillis();
+        transaction.set(archiveRef, {
+          archiveId: archiveRef.id, targetType: "reply", targetId: reply.id, replyId: reply.id,
+          reactionId, groupId, workId, scopeWorkId, originalAuthorId: reply.userId,
+          deletedBy: userId, deletedAt, deletionKind: "reply",
+          actorType: isAdminAction ? "administrator" : "author", originalData: original,
+        });
+        transaction.update(replyRef, {
+          comment: "", isDeleted: true, deletedAt, deletedBy: userId,
+          deletionKind: "reply",
+          deletionActorType: isAdminAction ? "administrator" : "author",
+          moderationArchiveId: archiveRef.id,
+        });
+      });
       const activity: ReactionReplyActivity = {
-        type: "reaction_reply_delete", replyId: reply.id, reactionId, paragraphIndex, comment: reply.comment,
-        createdAt: currentTimeMillis(), workId, scopeWorkId, workTitle, groupId, sessionId, readerMode, replyAuthorName: userName.trim() || "名前なし",
+        type: "reaction_reply_delete", replyId: reply.id, reactionId, paragraphIndex, comment: "",
+        createdAt: deletedAt, workId, scopeWorkId, workTitle, groupId, sessionId, readerMode, replyAuthorName: reply.userName,
         reactionAuthorName, reactionEmoji, reactionComment,
+        reactionSessionId, actingUserId: userId, actingUserName: userName.trim() || "名前なし", originalAuthorId: reply.userId, isAdminAction,
+        deletionKind: "reply",
       };
       try {
         const recorded = await onActivity(activity);
@@ -199,11 +237,11 @@ export default function ReactionReplies({
       </button>
       {expanded && <div className="reta-reaction-replies-body">
         {!hasLoaded && !error && <p className="reta-reaction-replies-muted">返信を読み込み中…</p>}
-        {(hasLoaded || count !== null) && replies.map(reply => <article className="reta-reaction-reply" key={reply.id}>
+        {(hasLoaded || count !== null) && replies.map(reply => <article className="reta-reaction-reply relative pe-9" key={reply.id}>
+          <ReactionModerationMenu mode="reply" canDelete={reply.userId === userId || isAdmin === true} hasComment={false} onDelete={() => void remove(reply)} />
           <div className="reta-reaction-reply-meta">
             <strong>{reply.userName}</strong>
             <time dateTime={new Date(reply.createdAt).toISOString()}>{formatReplyDate(reply.createdAt)}</time>
-            {reply.userId === userId && <button type="button" disabled={busy} onClick={() => void remove(reply)} aria-label="自分の返信を削除">削除</button>}
           </div>
           <p>{reply.comment}</p>
         </article>)}

@@ -1,0 +1,459 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function researcherAdmin() {
+      return signedIn() && request.auth.token.get('retaAdmin', false) == true;
+    }
+    function reactionOwner(data) {
+      return signedIn()
+        && ((('participantId' in data) && data.participantId is string && data.participantId == request.auth.uid)
+          || (!('participantId' in data) && ('userId' in data) && data.userId == request.auth.uid));
+    }
+    function enabled() {
+      return exists(/databases/$(database)/documents/friendsAccess/config)
+        && get(/databases/$(database)/documents/friendsAccess/config).data.enabled == true;
+    }
+    function validFriendship(data, pairId) {
+      return data.keys().hasAll(['memberIds', 'fromUid', 'toUid', 'fromName', 'toName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberIds', 'fromUid', 'toUid', 'fromName', 'toName', 'status', 'createdAt', 'updatedAt'])
+        && data.fromUid is string && data.toUid is string
+        && data.fromUid != data.toUid
+        && data.memberIds is list && data.memberIds.size() == 2
+        && data.memberIds.hasAll([data.fromUid, data.toUid])
+        && pairId == data.memberIds[0] + '__' + data.memberIds[1]
+        && data.fromName is string && data.toName is string
+        && data.createdAt is int && data.updatedAt is int
+        && data.status in ['pending', 'accepted'];
+    }
+    match /friendsAccess/{id} {
+      allow read: if signedIn();
+      // 有効化は管理者がConsoleで行う。クライアントからは変更不可。
+      allow write: if false;
+    }
+    match /friendships/{pairId} {
+      // 申請前の重複確認では、まだ存在しない文書のgetが必要。
+      allow get: if signedIn() && enabled()
+        && (!exists(/databases/$(database)/documents/friendships/$(pairId))
+          || request.auth.uid in resource.data.memberIds);
+      allow list: if signedIn() && enabled() && request.auth.uid in resource.data.memberIds;
+      allow create: if signedIn() && enabled()
+        && validFriendship(request.resource.data, pairId)
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && get(/databases/$(database)/documents/usernames/$(request.resource.data.fromName)).data.uid == request.auth.uid
+        && get(/databases/$(database)/documents/usernames/$(request.resource.data.toName)).data.uid == request.resource.data.toUid;
+      allow update: if signedIn() && enabled()
+        && request.auth.uid == resource.data.toUid
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'accepted'
+        && validFriendship(request.resource.data, pairId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if signedIn() && enabled() && request.auth.uid in resource.data.memberIds;
+    }
+    // 検索用UIDを他人が書き換えられないようにする。既存登録・ログインを維持。
+    match /usernames/{name} {
+      allow read: if true;
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid
+        && request.resource.data.username == name;
+      allow update: if signedIn() && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.username == name;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+    function validReaderPreferences(data) {
+      return data.keys().hasAll(['speed', 'presets', 'updatedAt'])
+        && data.keys().hasOnly(['speed', 'presets', 'updatedAt'])
+        && data.speed is int && data.speed >= 1 && data.speed <= 100
+        && data.updatedAt is int && data.presets is map
+        && data.presets.keys().hasAll(['slow', 'normal', 'fast', 'faster'])
+        && data.presets.keys().hasOnly(['slow', 'normal', 'fast', 'faster'])
+        && data.presets.slow is int && data.presets.slow >= 1 && data.presets.slow <= 100
+        && data.presets.normal is int && data.presets.normal >= 1 && data.presets.normal <= 100
+        && data.presets.fast is int && data.presets.fast >= 1 && data.presets.fast <= 100
+        && data.presets.faster is int && data.presets.faster >= 1 && data.presets.faster <= 100;
+    }
+    match /readerPreferences/{uid} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid && validReaderPreferences(request.resource.data);
+    }
+    function sharingEnabled() {
+      return exists(/databases/$(database)/documents/groupSharingAccess/config)
+        && get(/databases/$(database)/documents/groupSharingAccess/config).data.enabled == true;
+    }
+    function groupMember(groupId) {
+      return signedIn() && groupId is string
+        && exists(/databases/$(database)/documents/groups/$(groupId))
+        && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+    }
+    function replyTargetScopeMatches(groupId, scopeWorkId, reactionId) {
+      let reactionPath = /databases/$(database)/documents/reactions/$(reactionId);
+      return exists(reactionPath)
+        && get(reactionPath).data.groupId == groupId
+        && ((('workId' in get(reactionPath).data) && get(reactionPath).data.workId == scopeWorkId)
+          || (!('workId' in get(reactionPath).data) && get(reactionPath).data.storyKey == scopeWorkId));
+    }
+    function replyTargetMatches(groupId, scopeWorkId, reactionId) {
+      let reactionPath = /databases/$(database)/documents/reactions/$(reactionId);
+      return replyTargetScopeMatches(groupId, scopeWorkId, reactionId)
+        && (!('isDeleted' in get(reactionPath).data) || get(reactionPath).data.isDeleted != true);
+    }
+    function replyWorkMatches(data, scopeWorkId, reactionId) {
+      let reaction = get(/databases/$(database)/documents/reactions/$(reactionId)).data;
+      return (('workId' in reaction) && reaction.workId == scopeWorkId && data.workId == reaction.workId)
+        || (!('workId' in reaction) && reaction.storyKey == scopeWorkId
+          && data.workId == 'preset_' + reaction.storyKey);
+    }
+    function validReactionReply(data, replyId, groupId, scopeWorkId, reactionId) {
+      return data.keys().hasAll(['replyId','reactionId','groupId','workId','scopeWorkId','userId','userName','comment','createdAt','featureVersion'])
+        && data.keys().hasOnly(['replyId','reactionId','groupId','workId','scopeWorkId','userId','userName','comment','createdAt','featureVersion','sessionId'])
+        && data.replyId == replyId && data.reactionId == reactionId && data.groupId == groupId
+        && data.scopeWorkId == scopeWorkId && data.workId is string && data.workId.size() > 0
+        && data.userId == request.auth.uid && data.userName is string && data.userName.size() > 0
+        && data.comment is string && data.comment.size() > 0 && data.comment.size() <= 1000
+        && data.comment.matches('.*[^\\s].*')
+        && data.createdAt is int && data.createdAt > 0
+        && data.createdAt <= request.time.toMillis() + 5000
+        && data.featureVersion == 'reaction-replies-v1'
+        && (!('sessionId' in data) || data.sessionId is string)
+        && exists(/databases/$(database)/documents/usernames/$(data.userName))
+        && get(/databases/$(database)/documents/usernames/$(data.userName)).data.uid == request.auth.uid;
+    }
+    function sharedWorkAllowed(workId) {
+      let access = /databases/$(database)/documents/sharedWorkAccess/$(request.auth.uid)/works/$(workId);
+      return sharingEnabled() && exists(access)
+        && groupMember(get(access).data.groupId)
+        && exists(/databases/$(database)/documents/groupWorkShares/$(get(access).data.groupId)/works/$(workId))
+        && get(/databases/$(database)/documents/groupWorkShares/$(get(access).data.groupId)/works/$(workId)).data.ownerId == resource.data.ownerId;
+    }
+    function savedWorkAllowed(workId) {
+      let saved = /databases/$(database)/documents/savedSharedWorks/$(request.auth.uid)/works/$(workId);
+      return exists(saved) && get(saved).data.ownerId == resource.data.ownerId;
+    }
+    function validPersonalCopy(data, sourceId) {
+      let source = get(/databases/$(database)/documents/works/$(sourceId)).data;
+      let copy = getAfter(/databases/$(database)/documents/works/$(data.personalWorkId)).data;
+      return data.personalWorkId is string && data.personalWorkId != sourceId
+        && copy.ownerId == request.auth.uid && copy.workId == data.personalWorkId && copy.type == 'text'
+        && copy.sourceWorkId == sourceId && copy.rawText == source.rawText
+        && copy.title == source.title && copy.author == source.author;
+    }
+    match /savedSharedWorks/{uid}/works/{workId} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create: if signedIn() && request.auth.uid == uid && sharingEnabled()
+        && request.resource.data.keys().hasAll(['workId', 'title', 'author', 'ownerId', 'sourceGroupId', 'savedAt'])
+        && request.resource.data.keys().hasOnly(['workId', 'title', 'author', 'ownerId', 'sourceGroupId', 'savedAt', 'personalWorkId'])
+        && request.resource.data.workId == workId && request.resource.data.savedAt is int
+        && groupMember(request.resource.data.sourceGroupId)
+        && exists(/databases/$(database)/documents/groupWorkShares/$(request.resource.data.sourceGroupId)/works/$(workId))
+        && get(/databases/$(database)/documents/groupWorkShares/$(request.resource.data.sourceGroupId)/works/$(workId)).data.ownerId == request.resource.data.ownerId
+        && get(/databases/$(database)/documents/works/$(workId)).data.type == 'text'
+        && get(/databases/$(database)/documents/works/$(workId)).data.ownerId == request.resource.data.ownerId
+        && get(/databases/$(database)/documents/works/$(workId)).data.title == request.resource.data.title
+        && get(/databases/$(database)/documents/works/$(workId)).data.author == request.resource.data.author
+        && (!('personalWorkId' in request.resource.data) || validPersonalCopy(request.resource.data, workId));
+      // 既存の参照保存から本人所有コピーへの移行だけを許可する。
+      allow update: if signedIn() && request.auth.uid == uid
+        && !('personalWorkId' in resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['personalWorkId'])
+        && validPersonalCopy(request.resource.data, workId);
+    }
+    function publicWork(data) {
+      return data.type in ['preset', 'url'] && !('rawText' in data) && !('ownerId' in data);
+    }
+    match /groupSharingAccess/{id} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+    match /works/{workId} {
+      allow get: if (!exists(/databases/$(database)/documents/works/$(workId)) && signedIn())
+        || publicWork(resource.data)
+        || (signedIn() && resource.data.type == 'text'
+          && (resource.data.ownerId == request.auth.uid || sharedWorkAllowed(workId) || savedWorkAllowed(workId)));
+      allow list: if publicWork(resource.data)
+        || (signedIn() && resource.data.type == 'text' && resource.data.ownerId == request.auth.uid);
+      allow create: if signedIn() && request.resource.data.workId == workId
+        && (publicWork(request.resource.data)
+          || (request.resource.data.type == 'text' && request.resource.data.ownerId == request.auth.uid
+            && request.resource.data.rawText is string));
+      allow update: if signedIn() && request.resource.data.workId == workId
+        && ((publicWork(resource.data) && publicWork(request.resource.data))
+          || (resource.data.type == 'text' && resource.data.ownerId == request.auth.uid
+            && request.resource.data.type == 'text'
+            && request.resource.data.ownerId == resource.data.ownerId
+            && request.resource.data.rawText is string));
+      allow delete: if signedIn() && (publicWork(resource.data)
+        || (resource.data.type == 'text' && resource.data.ownerId == request.auth.uid));
+    }
+    match /groupWorkShares/{groupId}/works/{workId} {
+      allow read: if sharingEnabled() && groupMember(groupId);
+      allow create: if sharingEnabled() && groupMember(groupId)
+        && request.resource.data.keys().hasAll(['workId','type','title','author','ownerId','sharedBy','sharedByName','sharedAt'])
+        && request.resource.data.keys().hasOnly(['workId','type','title','author','ownerId','sharedBy','sharedByName','sharedAt'])
+        && request.resource.data.workId == workId && request.resource.data.type == 'text'
+        && request.resource.data.ownerId == request.auth.uid && request.resource.data.sharedBy == request.auth.uid
+        && request.resource.data.sharedByName is string && request.resource.data.sharedAt is int
+        && get(/databases/$(database)/documents/works/$(workId)).data.type == 'text'
+        && get(/databases/$(database)/documents/works/$(workId)).data.ownerId == request.auth.uid
+        && request.resource.data.title == get(/databases/$(database)/documents/works/$(workId)).data.title
+        && request.resource.data.author == get(/databases/$(database)/documents/works/$(workId)).data.author;
+      allow update: if false;
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+    }
+    match /sharedWorkAccess/{uid}/works/{workId} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid && sharingEnabled()
+        && request.resource.data.keys().hasOnly(['groupId'])
+        && groupMember(request.resource.data.groupId)
+        && exists(/databases/$(database)/documents/groupWorkShares/$(request.resource.data.groupId)/works/$(workId));
+    }
+    // 所属をアクセス制御に使うため、他人の追加・生存中のメンバー排除・時刻の偽装を防ぐ。
+    function validGroup(data) {
+      return data.keys().hasAll(['name','code','createdBy','createdAt','memberIds','memberLastSeen'])
+        && data.memberIds is list && data.memberIds.size() <= 3
+        && data.memberIds.toSet().size() == data.memberIds.size()
+        && data.memberLastSeen is map && data.memberLastSeen.keys().hasOnly(data.memberIds);
+    }
+    function canRemoveMember(index) {
+      return resource.data.memberIds.size() <= index
+        || resource.data.memberIds[index] in request.resource.data.memberIds
+        || resource.data.memberIds[index] == request.auth.uid
+        || resource.data.memberLastSeen.get(resource.data.memberIds[index], 0) <= request.time.toMillis() - 30000;
+    }
+    function verifiedJoin(groupId) {
+      let access = /databases/$(database)/documents/groupJoinAccess/$(request.auth.uid)/groups/$(groupId);
+      return signedIn() && exists(access)
+        && exists(/databases/$(database)/documents/groupInvites/$(get(access).data.code))
+        && get(/databases/$(database)/documents/groupInvites/$(get(access).data.code)).data.groupId == groupId;
+    }
+    match /groupInvites/{code} {
+      // コードを知る人のgetのみ。索引の全件取得は禁止。
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn() && request.resource.data.keys().hasOnly(['groupId'])
+        && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.createdBy == request.auth.uid
+        && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.code == code;
+      allow update: if false;
+      allow delete: if signedIn()
+        && get(/databases/$(database)/documents/groups/$(resource.data.groupId)).data.createdBy == request.auth.uid;
+    }
+    match /groupJoinAccess/{uid}/groups/{groupId} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['code'])
+        && exists(/databases/$(database)/documents/groupInvites/$(request.resource.data.code))
+        && get(/databases/$(database)/documents/groupInvites/$(request.resource.data.code)).data.groupId == groupId;
+    }
+    function validGroupHistory(data, groupId) {
+      return data.keys().hasAll(['groupId','name','code','createdAt','lastJoinedAt'])
+        && data.keys().hasOnly(['groupId','name','code','createdAt','lastJoinedAt'])
+        && data.groupId == groupId && data.name is string && data.name.size() > 0
+        && data.code is string && data.code.size() == 6
+        && data.createdAt is int && data.lastJoinedAt is int && data.lastJoinedAt > 0
+        && data.lastJoinedAt <= request.time.toMillis() + 5000;
+    }
+    match /groupMembershipHistory/{uid}/groups/{groupId} {
+      // 履歴は本人だけが読める。書込みはグループ参加中に限り、履歴削除は
+      // 本人の履歴文書だけに許可する。履歴そのものは所属・参加権限の証明に使わない。
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && groupMember(groupId)
+        && request.resource.data.name == get(/databases/$(database)/documents/groups/$(groupId)).data.name
+        && request.resource.data.code == get(/databases/$(database)/documents/groups/$(groupId)).data.code
+        && request.resource.data.createdAt == get(/databases/$(database)/documents/groups/$(groupId)).data.createdAt
+        && validGroupHistory(request.resource.data, groupId);
+    }
+    function archiveActorAllowed(data, originalAuthorId) {
+      return data.deletedBy == request.auth.uid
+        && ((data.actorType == 'author' && originalAuthorId == request.auth.uid)
+          || (data.actorType == 'administrator' && researcherAdmin()));
+    }
+    function reactionAuthorIdForArchive(data) {
+      return ('participantId' in data) ? data.participantId : data.userId;
+    }
+    function validReactionArchive(data, archiveId) {
+      let target = /databases/$(database)/documents/reactions/$(data.targetId);
+      return data.targetType in ['reaction', 'reaction_comment']
+        && data.deletionKind == (data.targetType == 'reaction' ? 'reaction' : 'comment')
+        && exists(target)
+        && data.originalData == get(target).data
+        && data.groupId == get(target).data.groupId
+        && data.originalAuthorId == reactionAuthorIdForArchive(get(target).data)
+        && data.workId == (('workId' in get(target).data) ? get(target).data.workId : 'preset_' + get(target).data.storyKey)
+        && archiveActorAllowed(data, reactionAuthorIdForArchive(data.originalData))
+        && existsAfter(target)
+        && ((data.targetType == 'reaction'
+            && getAfter(target).data.isDeleted == true
+            && getAfter(target).data.moderationArchiveId == archiveId)
+          || (data.targetType == 'reaction_comment'
+            && getAfter(target).data.commentDeleted == true
+            && getAfter(target).data.commentDeletionArchiveId == archiveId
+            && getAfter(target).data.emoji == get(target).data.emoji));
+    }
+    function validReplyArchive(data, archiveId) {
+      let target = /databases/$(database)/documents/reactionReplies/$(data.groupId)/works/$(data.scopeWorkId)/reactions/$(data.reactionId)/items/$(data.replyId);
+      return data.targetType == 'reply'
+        && data.deletionKind == 'reply'
+        && exists(target)
+        && data.originalData == get(target).data
+        && data.originalAuthorId == get(target).data.userId
+        && data.groupId == get(target).data.groupId
+        && data.workId == (('workId' in get(target).data) ? get(target).data.workId : 'preset_' + get(target).data.storyKey)
+        && data.scopeWorkId == get(target).data.scopeWorkId
+        && data.reactionId == get(target).data.reactionId
+        && archiveActorAllowed(data, get(target).data.userId)
+        && existsAfter(target)
+        && getAfter(target).data.isDeleted == true
+        && getAfter(target).data.moderationArchiveId == archiveId;
+    }
+    match /moderationArchives/{archiveId} {
+      allow get, list: if researcherAdmin();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasAll(['archiveId','targetType','targetId','groupId','workId','originalAuthorId','deletedBy','deletedAt','deletionKind','actorType','originalData'])
+        && request.resource.data.keys().hasOnly(['archiveId','targetType','targetId','groupId','workId','scopeWorkId','reactionId','replyId','originalAuthorId','deletedBy','deletedAt','deletionKind','actorType','originalData'])
+        && request.resource.data.archiveId == archiveId
+        && request.resource.data.targetId is string
+        && request.resource.data.groupId is string
+        && request.resource.data.workId is string
+        && request.resource.data.originalAuthorId is string
+        && request.resource.data.deletedAt is int
+        && request.resource.data.deletedAt <= request.time.toMillis() + 5000
+        && request.resource.data.deletedAt > 0
+        && (validReactionArchive(request.resource.data, archiveId)
+          || validReplyArchive(request.resource.data, archiveId));
+      allow update, delete: if false;
+    }
+    match /reactions/{reactionId} {
+      allow get, list: if researcherAdmin() || groupMember(resource.data.groupId);
+      allow create: if signedIn()
+        && groupMember(request.resource.data.groupId)
+        && reactionOwner(request.resource.data)
+        && request.resource.data.participantId == request.auth.uid
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.paragraphIndex is int
+        && request.resource.data.emoji is string
+        && request.resource.data.comment is string;
+      allow update: if signedIn()
+        && (researcherAdmin() || (groupMember(resource.data.groupId) && reactionOwner(resource.data)))
+        && request.resource.data.groupId == resource.data.groupId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'comment','commentDeleted','commentDeletedAt','commentDeletedBy','commentDeletionArchiveId','commentDeletionActorType',
+          'emoji','isDeleted','deletedAt','deletedBy','deletionKind','deletionActorType','moderationArchiveId'
+        ])
+        && ((request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'comment','commentDeleted','commentDeletedAt','commentDeletedBy','commentDeletionArchiveId','commentDeletionActorType'
+            ])
+            && request.resource.data.comment == ''
+            && request.resource.data.commentDeleted == true
+            && (!('commentDeleted' in resource.data) || resource.data.commentDeleted != true)
+            && resource.data.comment is string
+            && resource.data.comment.size() > 0
+            && request.resource.data.commentDeletedAt is int
+            && request.resource.data.commentDeletedAt <= request.time.toMillis() + 5000
+            && request.resource.data.commentDeletedBy == request.auth.uid
+            && request.resource.data.commentDeletionArchiveId is string
+            && request.resource.data.commentDeletionActorType == getAfter(/databases/$(database)/documents/moderationArchives/$(request.resource.data.commentDeletionArchiveId)).data.actorType
+            && getAfter(/databases/$(database)/documents/moderationArchives/$(request.resource.data.commentDeletionArchiveId)).data.targetType == 'reaction_comment'
+            && getAfter(/databases/$(database)/documents/moderationArchives/$(request.resource.data.commentDeletionArchiveId)).data.targetId == reactionId
+            && getAfter(/databases/$(database)/documents/moderationArchives/$(request.resource.data.commentDeletionArchiveId)).data.originalData == resource.data
+            && request.resource.data.emoji == resource.data.emoji)
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'comment','commentDeleted','isDeleted','deletedAt','deletedBy','deletionKind','deletionActorType','emoji','moderationArchiveId'
+            ])
+            && request.resource.data.comment == ''
+            && request.resource.data.emoji == ''
+            && request.resource.data.commentDeleted == true
+            && request.resource.data.isDeleted == true
+            && (!('isDeleted' in resource.data) || resource.data.isDeleted != true)
+            && request.resource.data.deletedBy == request.auth.uid
+            && request.resource.data.deletedAt is int
+            && request.resource.data.deletedAt <= request.time.toMillis() + 5000
+            && request.resource.data.moderationArchiveId is string
+            && request.resource.data.deletionKind == 'reaction'
+            && request.resource.data.deletionActorType == getAfter(/databases/$(database)/documents/moderationArchives/$(request.resource.data.moderationArchiveId)).data.actorType
+            && getAfter(/databases/$(database)/documents/moderationArchives/$(request.resource.data.moderationArchiveId)).data.targetType == 'reaction'
+            && getAfter(/databases/$(database)/documents/moderationArchives/$(request.resource.data.moderationArchiveId)).data.targetId == reactionId
+            && getAfter(/databases/$(database)/documents/moderationArchives/$(request.resource.data.moderationArchiveId)).data.originalData == resource.data));
+      allow delete: if false;
+    }
+    match /readingEvents/{eventId} {
+      allow get, list: if researcherAdmin();
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
+      allow update: if signedIn() && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId;
+      allow delete: if false;
+    }
+    match /readingSessions/{sessionId} {
+      allow get: if researcherAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow list: if researcherAdmin();
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
+      allow update: if signedIn() && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId;
+      allow delete: if false;
+    }
+    match /reactionReplies/{groupId}/works/{scopeWorkId}/reactions/{reactionId}/items/{replyId} {
+      function replyHasExpectedScope(data) {
+        return data.groupId == groupId && data.scopeWorkId == scopeWorkId
+          && data.reactionId == reactionId && replyWorkMatches(data, scopeWorkId, reactionId);
+      }
+      // list はこのパスのグループ・作品・リアクション単位に限定される。
+      // 各文書のresource.dataはcreateで検証し、updateは禁止しているため、
+      // list判定ではクエリ評価時に未定義となり得るresource.dataを参照しない。
+      allow list: if (researcherAdmin()
+          ? replyTargetScopeMatches(groupId, scopeWorkId, reactionId)
+          : groupMember(groupId) && replyTargetMatches(groupId, scopeWorkId, reactionId));
+      allow get: if (researcherAdmin()
+          ? replyTargetScopeMatches(groupId, scopeWorkId, reactionId) && replyHasExpectedScope(resource.data)
+          : groupMember(groupId) && replyTargetMatches(groupId, scopeWorkId, reactionId) && replyHasExpectedScope(resource.data));
+      allow create: if groupMember(groupId)
+        && replyTargetMatches(groupId, scopeWorkId, reactionId)
+        && validReactionReply(request.resource.data, replyId, groupId, scopeWorkId, reactionId)
+        && replyWorkMatches(request.resource.data, scopeWorkId, reactionId);
+      allow update: if (groupMember(groupId) || researcherAdmin())
+        && replyTargetMatches(groupId, scopeWorkId, reactionId)
+        && replyHasExpectedScope(resource.data)
+        && (!('isDeleted' in resource.data) || resource.data.isDeleted != true)
+        && (resource.data.userId == request.auth.uid || researcherAdmin())
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comment','isDeleted','deletedAt','deletedBy','deletionKind','deletionActorType','moderationArchiveId'])
+        && request.resource.data.comment == ''
+        && request.resource.data.isDeleted == true
+        && request.resource.data.deletedBy == request.auth.uid
+        && request.resource.data.deletedAt is int
+        && request.resource.data.deletedAt <= request.time.toMillis() + 5000
+        && request.resource.data.deletionKind == 'reply'
+        && request.resource.data.moderationArchiveId is string
+        && request.resource.data.deletionActorType == getAfter(/databases/$(database)/documents/moderationArchives/$(request.resource.data.moderationArchiveId)).data.actorType
+        && getAfter(/databases/$(database)/documents/moderationArchives/$(request.resource.data.moderationArchiveId)).data.targetType == 'reply'
+        && getAfter(/databases/$(database)/documents/moderationArchives/$(request.resource.data.moderationArchiveId)).data.replyId == replyId
+        && getAfter(/databases/$(database)/documents/moderationArchives/$(request.resource.data.moderationArchiveId)).data.originalData == resource.data;
+      allow delete: if false;
+    }
+    match /groups/{groupId} {
+      allow get: if !sharingEnabled() || groupMember(groupId) || verifiedJoin(groupId);
+      allow list: if !sharingEnabled();
+      allow create: if signedIn() && validGroup(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.memberIds == [request.auth.uid]
+        && request.resource.data.memberLastSeen[request.auth.uid] is int
+        && request.resource.data.memberLastSeen[request.auth.uid] <= request.time.toMillis() + 5000;
+      allow update: if signedIn() && validGroup(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds','memberLastSeen'])
+        && (request.auth.uid in resource.data.memberIds
+          || (request.auth.uid in request.resource.data.memberIds && (!sharingEnabled() || verifiedJoin(groupId))))
+        && request.resource.data.memberIds.toSet().difference(resource.data.memberIds.toSet()).hasOnly([request.auth.uid])
+        && request.resource.data.memberLastSeen.diff(resource.data.memberLastSeen).affectedKeys()
+          .hasOnly(resource.data.memberIds.toSet().difference(request.resource.data.memberIds.toSet()).union([request.auth.uid].toSet()))
+        && (!(request.auth.uid in request.resource.data.memberIds)
+          || (request.resource.data.memberLastSeen[request.auth.uid] is int
+            && request.resource.data.memberLastSeen[request.auth.uid] <= request.time.toMillis() + 5000))
+        && canRemoveMember(0) && canRemoveMember(1) && canRemoveMember(2);
+      allow delete: if false;
+    }
+    // 専用ルールのコレクションを包括許可から必ず除外する。
+    // 全件allowを残すと専用ルールを迂回できるため、必ず置き換える。
+    match /{collectionName}/{document=**} {
+      allow read: if !(collectionName in ['friendships', 'friendsAccess', 'usernames', 'works', 'groups', 'groupWorkShares', 'sharedWorkAccess', 'groupSharingAccess', 'groupInvites', 'groupJoinAccess', 'groupMembershipHistory', 'reactionReplies', 'reactions', 'moderationArchives', 'readingEvents', 'readingSessions', 'savedSharedWorks', 'readerPreferences']);
+      allow write: if signedIn() && !(collectionName in ['friendships', 'friendsAccess', 'usernames', 'works', 'groups', 'groupWorkShares', 'sharedWorkAccess', 'groupSharingAccess', 'groupInvites', 'groupJoinAccess', 'groupMembershipHistory', 'reactionReplies', 'reactions', 'moderationArchives', 'readingEvents', 'readingSessions', 'savedSharedWorks', 'readerPreferences']);
+    }
+  }
+}

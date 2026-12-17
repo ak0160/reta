@@ -10,6 +10,10 @@ type MapReaction = {
   emoji: string;
   comment: string;
   createdAt: number;
+  sessionId?: string;
+  workId?: string;
+  storyKey?: string;
+  workTitle?: string;
 };
 
 export function groupMapReactions(reactions: MapReaction[], currentIndex: number) {
@@ -105,7 +109,7 @@ export function shouldUseReactionPortal(isImmersive: boolean, isTabletPortrait: 
   return isImmersive || isTabletPortrait;
 }
 
-export default function ReadingMapReactions({ reactions, currentIndex, getPercent, children, vertical = false, onSelectionChange, showInlineNote = true }: {
+export default function ReadingMapReactions({ reactions, currentIndex, getPercent, children, vertical = false, onSelectionChange, showInlineNote = true, renderReactionActions }: {
   reactions: MapReaction[];
   vertical?: boolean;
   currentIndex: number;
@@ -113,6 +117,7 @@ export default function ReadingMapReactions({ reactions, currentIndex, getPercen
   children: ReactNode;
   onSelectionChange?: (selection: { anchorIndex: number; paragraphIndexes: number[] } | null) => void;
   showInlineNote?: boolean;
+  renderReactionActions?: (reaction: MapReaction) => ReactNode;
 }) {
   const [selected, setSelected] = useState<number | null>(null);
   const [trackExtent, setTrackExtent] = useState(0);
@@ -277,10 +282,12 @@ export default function ReadingMapReactions({ reactions, currentIndex, getPercen
         data-reaction-id={reaction.id}
         data-reaction-sender-id={reaction.participantId}
         data-reaction-paragraph-index={reaction.paragraphIndex}
+        className="relative pe-10"
       >
         <div className="reta-map-reaction-author"><span className="reta-map-reaction-emoji">{reaction.emoji}</span><span>{reaction.participantName || "利用者"}</span></div>
         {active.paragraphIndexes.length > 1 && <p className="reta-map-reaction-location">{reaction.paragraphIndex + 1}区切り目</p>}
         {reaction.comment.trim() && <p>{reaction.comment}</p>}
+        {renderReactionActions?.(reaction)}
       </li>)}</ul>
     </section>}
   </div>;

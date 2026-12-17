@@ -5,6 +5,7 @@ import ReadingMapReactions, { shouldUseReactionPortal } from "./reading-map-reac
 import { filterReactionPanelItems } from "./reaction-visibility";
 import ReactionReplies from "./reaction-replies";
 import { reactionReplyEventDetails, reactionReplyEventDocumentId, type ReactionReplyActivity } from "./reaction-reply-model";
+import ReactionModerationMenu, { type ReactionDeletionKind } from "./reaction-moderation-menu";
 import ReaderNameBadges from "./reader-name-badges";
 import AutoScrollControls from "./auto-scroll-controls";
 import ReadingSettingsPanel from "./reading-settings-panel";
@@ -100,6 +101,9 @@ type Reaction = {
   participantName: string;
   time: string;
   createdAt: number;
+  sessionId: string;
+  isDeleted: boolean;
+  commentDeleted: boolean;
 };
 
 type ReaderMode = "reading" | "shared";
@@ -156,6 +160,7 @@ type ReadingEventType =
   | "reaction_display"
   | "reaction_reply_post"
   | "reaction_reply_delete"
+  | "moderation_delete"
   | "reading_backtrack"
   | "readhead_move"
   | "auto_scroll_speed_change"
@@ -212,6 +217,13 @@ type ReadingEventDetails = {
   workTitle?: string;
   readerMode?: ReaderMode;
   featureVersion?: string;
+  deletionTargetType?: "reaction" | "reaction_comment" | "reply";
+  deletionTargetId?: string;
+  deletionActorId?: string;
+  deletionActorName?: string;
+  originalAuthorId?: string;
+  deletionKind?: string;
+  isAdminAction?: boolean;
 };
 
 type ReadingEventContext = {
@@ -735,6 +747,9 @@ function normalizeReaction(raw: Record<string, unknown>, id: string): Reaction {
         : "名前なし",
     time: typeof raw.time === "string" ? raw.time : "",
     createdAt: Number(raw.createdAt ?? 0),
+    sessionId: typeof raw.sessionId === "string" ? raw.sessionId : "",
+    isDeleted: raw.isDeleted === true,
+    commentDeleted: raw.commentDeleted === true,
   };
 }
 
@@ -1586,6 +1601,7 @@ async function loadAozoraTextFromUrl(url: string): Promise<LoadedAozoraText> {
 
 export default function Home() {
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const [isResearcherAdmin, setIsResearcherAdmin] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [showSplash, setShowSplash] = useState(true);
 
@@ -1967,6 +1983,7 @@ export default function Home() {
 
     return reactions
       .filter((reaction) => reaction.groupId === currentGroup.id)
+      .filter((reaction) => !reaction.isDeleted)
       .filter((reaction) => {
         if (reaction.workId) {
           return reaction.workId === currentWork?.workId;
@@ -4639,6 +4656,19 @@ if (readingSessionHiddenAtRef.current !== null) {
     return () => unsubscribe();
   }, []);
 
+  // Researcher privileges come only from a server-issued Firebase custom claim.
+  useEffect(() => {
+    let active = true;
+    setIsResearcherAdmin(false);
+    if (!authUser) return () => { active = false; };
+    void authUser.getIdTokenResult().then(result => {
+      if (active) setIsResearcherAdmin(result.claims.retaAdmin === true);
+    }).catch(() => {
+      if (active) setIsResearcherAdmin(false);
+    });
+    return () => { active = false; };
+  }, [authUser]);
+
   useEffect(() => {
     if (!authChecked || !authUser) {
       setCurrentGroup(null);
@@ -6059,6 +6089,96 @@ useEffect(() => {
       setReactionComment("");
     } finally {
       isSubmittingReactionRef.current = false;
+    }
+  };
+
+  const handleDeleteReaction = async (reactionId: string, kind: ReactionDeletionKind) => {
+    if (!authUser) return;
+    const reactionRef = doc(db, "reactions", reactionId);
+    const archiveRef = doc(collection(db, "moderationArchives"));
+    const eventRef = doc(collection(db, "readingEvents"));
+    let deletedAt = 0;
+    try {
+      await runTransaction(db, async transaction => {
+        const snapshot = await transaction.get(reactionRef);
+        if (!snapshot.exists()) throw new Error("このリアクションはすでに削除されています。");
+        const original = snapshot.data();
+        deletedAt = Date.now();
+        const originalAuthorId = typeof original.participantId === "string" ? original.participantId : String(original.userId ?? "");
+        const isAdminAction = isResearcherAdmin && originalAuthorId !== authUser.uid;
+        if (original.isDeleted === true) throw new Error("このリアクションはすでに削除されています。");
+        if (originalAuthorId !== authUser.uid && !isResearcherAdmin) throw new Error("この投稿を削除する権限がありません。");
+        if (kind === "comment" && (typeof original.comment !== "string" || !original.comment.trim())) {
+          throw new Error("削除できるコメント本文がありません。");
+        }
+
+        const deletionTargetType = kind === "comment" ? "reaction_comment" : "reaction";
+        const groupId = String(original.groupId ?? "");
+        const workId = String(original.workId || (original.storyKey ? `preset_${String(original.storyKey)}` : ""));
+        const targetIndex = Math.max(0, Number(original.paragraphIndex ?? 0));
+        const sessionId = String(original.sessionId || readingSessionIdRef.current || "");
+        transaction.set(archiveRef, {
+          archiveId: archiveRef.id,
+          targetType: deletionTargetType,
+          targetId: reactionId,
+          groupId,
+          workId,
+          originalAuthorId,
+          deletedBy: authUser.uid,
+          deletedAt,
+          deletionKind: kind,
+          actorType: isAdminAction ? "administrator" : "author",
+          originalData: original,
+        });
+        if (kind === "comment") {
+          transaction.update(reactionRef, {
+            comment: "",
+            commentDeleted: true,
+            commentDeletedAt: deletedAt,
+            commentDeletedBy: authUser.uid,
+            commentDeletionArchiveId: archiveRef.id,
+            commentDeletionActorType: isAdminAction ? "administrator" : "author",
+          });
+        } else {
+          transaction.update(reactionRef, {
+            emoji: "",
+            comment: "",
+            commentDeleted: true,
+            isDeleted: true,
+            deletedAt,
+            deletedBy: authUser.uid,
+            deletionKind: "reaction",
+            deletionActorType: isAdminAction ? "administrator" : "author",
+            moderationArchiveId: archiveRef.id,
+          });
+        }
+        transaction.set(eventRef, {
+          sessionId,
+          userId: authUser.uid,
+          type: "moderation_delete",
+          createdAt: deletedAt,
+          paragraphIndex: targetIndex,
+          percent: getDisplayPercent(targetIndex, readingUnitsLengthRef.current),
+          layoutMode: layoutModeRef.current,
+          groupId,
+          workId,
+          workTitle: String(original.workTitle ?? currentWork?.title ?? ""),
+          readerMode: readerModeRef.current,
+          targetParagraphIndex: targetIndex,
+          reactionId,
+          deletionTargetType,
+          deletionTargetId: reactionId,
+          deletionActorId: authUser.uid,
+          deletionActorName: usernameRef.current || "名前なし",
+          originalAuthorId,
+          deletionKind: kind,
+          isAdminAction,
+          featureVersion: "reaction-moderation-v1",
+        });
+      });
+      showReadingProgressNotice(kind === "comment" ? "コメント本文を削除しました。" : "リアクションを削除しました。");
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "削除できませんでした。権限と通信状態を確認してください。");
     }
   };
 
@@ -7554,6 +7674,20 @@ useEffect(() => {
                 getPercent={index => getMapPercent(index, readingUnits.length)}
                 onSelectionChange={readerMode === "shared" ? handleReactionSelectionChange : undefined}
                 showInlineNote={!useReactionPortal}
+                renderReactionActions={reaction => <>
+                  <ReactionModerationMenu canDelete={reaction.participantId === authUser.uid || isResearcherAdmin} hasComment={!!reaction.comment.trim()} onDelete={kind => void handleDeleteReaction(reaction.id, kind)} />
+                  {currentGroup && <ReactionReplies
+                    key={`map-replies:${reaction.id}:${currentGroup.id}:${currentWork.workId}`}
+                    db={db} groupId={currentGroup.id} sessionId={readingSessionIdRef.current ?? ""}
+                    workId={currentWork.workId} scopeWorkId={reaction.workId || reaction.storyKey || currentWork.workId}
+                    reactionId={reaction.id} paragraphIndex={reaction.paragraphIndex}
+                    workTitle={reaction.workTitle || currentWork.title} readerMode="shared"
+                    reactionAuthorName={reaction.participantName} reactionAuthorId={reaction.participantId}
+                    reactionEmoji={reaction.emoji} reactionComment={reaction.comment} reactionSessionId={reaction.sessionId}
+                    userId={authUser.uid} userName={username} isAdmin={isResearcherAdmin}
+                    onActivity={handleReactionReplyActivity}
+                  />}
+                </>}
               >
                 {visibleParticipants
                   .filter(
@@ -8048,8 +8182,9 @@ useEffect(() => {
                         data-reaction-id={reaction.id}
                         data-reaction-sender-id={reaction.participantId}
                         data-reaction-paragraph-index={reaction.paragraphIndex}
-                        className="rounded-2xl border border-[#f0e7e4] bg-[#fff8f7] px-3 py-3 text-sm"
+                        className="relative rounded-2xl border border-[#f0e7e4] bg-[#fff8f7] px-3 py-3 pe-11 text-sm"
                       >
+                        <ReactionModerationMenu canDelete={reaction.participantId === authUser?.uid || isResearcherAdmin} hasComment={!!reaction.comment.trim()} onDelete={kind => void handleDeleteReaction(reaction.id, kind)} />
                         <div>
                           {reaction.participantName}：{reaction.emoji}
                           <span className="ml-2 text-xs text-gray-400">
@@ -8062,7 +8197,7 @@ useEffect(() => {
                             {reaction.comment}
                           </div>
                         )}
-                        {readerMode === "shared" && currentGroup && authUser && <ReactionReplies key={`${reaction.id}:${currentGroup.id}:${currentWork.workId}:${readerMode}`} db={db} groupId={currentGroup.id} sessionId={readingSessionIdRef.current ?? ""} workId={currentWork.workId} scopeWorkId={reaction.workId || reaction.storyKey || currentWork.workId} reactionId={reaction.id} paragraphIndex={reaction.paragraphIndex} workTitle={reaction.workTitle || currentWork.title} readerMode={readerMode} reactionAuthorName={reaction.participantName} reactionEmoji={reaction.emoji} reactionComment={reaction.comment} userId={authUser.uid} userName={username} onActivity={handleReactionReplyActivity} />}
+                        {readerMode === "shared" && currentGroup && authUser && <ReactionReplies key={`${reaction.id}:${currentGroup.id}:${currentWork.workId}:${readerMode}`} db={db} groupId={currentGroup.id} sessionId={readingSessionIdRef.current ?? ""} workId={currentWork.workId} scopeWorkId={reaction.workId || reaction.storyKey || currentWork.workId} reactionId={reaction.id} paragraphIndex={reaction.paragraphIndex} workTitle={reaction.workTitle || currentWork.title} readerMode={readerMode} reactionAuthorName={reaction.participantName} reactionAuthorId={reaction.participantId} reactionEmoji={reaction.emoji} reactionComment={reaction.comment} reactionSessionId={reaction.sessionId} userId={authUser.uid} userName={username} isAdmin={isResearcherAdmin} onActivity={handleReactionReplyActivity} />}
                       </div>
                     ))}
                   </div>
@@ -8106,7 +8241,8 @@ useEffect(() => {
           }}>
             {selectedPortalReactions.map(reaction => {
               const color = colorsForParticipant(reaction.participantId);
-              return <article key={reaction.id} className="reta-immersive-comment-item" style={{ borderInlineStartColor: color.dot }}>
+              return <article key={reaction.id} className="reta-immersive-comment-item relative pe-10" style={{ borderInlineStartColor: color.dot }}>
+                <ReactionModerationMenu canDelete={reaction.participantId === authUser?.uid || isResearcherAdmin} hasComment={!!reaction.comment.trim()} onDelete={kind => void handleDeleteReaction(reaction.id, kind)} />
                 <div className="reta-immersive-comment-author" style={{ color: readerSettings.background === "dark" ? "#ffffff" : color.text }}>
                   <span className="reta-immersive-comment-dot" style={{ backgroundColor: color.dot }} aria-hidden="true" />
                   <span>{reaction.participantName || "利用者"}</span>
@@ -8114,7 +8250,7 @@ useEffect(() => {
                   <span className="reta-immersive-comment-emoji" aria-hidden="true">{reaction.emoji}</span>
                 </div>
                 {reaction.comment.trim() && <p className="reta-immersive-comment-text">{reaction.comment}</p>}
-                {currentGroup && authUser && <ReactionReplies key={`${reaction.id}:${currentGroup.id}:${currentWork.workId}:${readerMode}`} db={db} groupId={currentGroup.id} sessionId={readingSessionIdRef.current ?? ""} workId={currentWork.workId} scopeWorkId={reaction.workId || reaction.storyKey || currentWork.workId} reactionId={reaction.id} paragraphIndex={reaction.paragraphIndex} workTitle={reaction.workTitle || currentWork.title} readerMode={readerMode} reactionAuthorName={reaction.participantName} reactionEmoji={reaction.emoji} reactionComment={reaction.comment} userId={authUser.uid} userName={username} onActivity={handleReactionReplyActivity} />}
+                {currentGroup && authUser && <ReactionReplies key={`${reaction.id}:${currentGroup.id}:${currentWork.workId}:${readerMode}`} db={db} groupId={currentGroup.id} sessionId={readingSessionIdRef.current ?? ""} workId={currentWork.workId} scopeWorkId={reaction.workId || reaction.storyKey || currentWork.workId} reactionId={reaction.id} paragraphIndex={reaction.paragraphIndex} workTitle={reaction.workTitle || currentWork.title} readerMode={readerMode} reactionAuthorName={reaction.participantName} reactionAuthorId={reaction.participantId} reactionEmoji={reaction.emoji} reactionComment={reaction.comment} reactionSessionId={reaction.sessionId} userId={authUser.uid} userName={username} isAdmin={isResearcherAdmin} onActivity={handleReactionReplyActivity} />}
               </article>;
             })}
           </section>
@@ -8405,8 +8541,9 @@ useEffect(() => {
                             data-reaction-id={reaction.id}
                             data-reaction-sender-id={reaction.participantId}
                             data-reaction-paragraph-index={reaction.paragraphIndex}
-                            className="rounded-xl bg-gray-50 px-3 py-2 text-sm"
+                            className="relative rounded-xl bg-gray-50 px-3 py-2 pe-11 text-sm"
                           >
+                            <ReactionModerationMenu canDelete={reaction.participantId === authUser?.uid || isResearcherAdmin} hasComment={!!reaction.comment.trim()} onDelete={kind => void handleDeleteReaction(reaction.id, kind)} />
                             <div className="font-bold">
                               {reaction.participantName}：{reaction.emoji}
                               <span className="ml-2 text-xs font-normal text-gray-400">
@@ -8418,7 +8555,7 @@ useEffect(() => {
                                 {reaction.comment}
                               </div>
                             )}
-                            {readerMode === "shared" && currentGroup && authUser && <ReactionReplies key={`${reaction.id}:${currentGroup.id}:${currentWork.workId}:${readerMode}`} db={db} groupId={currentGroup.id} sessionId={readingSessionIdRef.current ?? ""} workId={currentWork.workId} scopeWorkId={reaction.workId || reaction.storyKey || currentWork.workId} reactionId={reaction.id} paragraphIndex={reaction.paragraphIndex} workTitle={reaction.workTitle || currentWork.title} readerMode={readerMode} reactionAuthorName={reaction.participantName} reactionEmoji={reaction.emoji} reactionComment={reaction.comment} userId={authUser.uid} userName={username} onActivity={handleReactionReplyActivity} />}
+                            {readerMode === "shared" && currentGroup && authUser && <ReactionReplies key={`${reaction.id}:${currentGroup.id}:${currentWork.workId}:${readerMode}`} db={db} groupId={currentGroup.id} sessionId={readingSessionIdRef.current ?? ""} workId={currentWork.workId} scopeWorkId={reaction.workId || reaction.storyKey || currentWork.workId} reactionId={reaction.id} paragraphIndex={reaction.paragraphIndex} workTitle={reaction.workTitle || currentWork.title} readerMode={readerMode} reactionAuthorName={reaction.participantName} reactionAuthorId={reaction.participantId} reactionEmoji={reaction.emoji} reactionComment={reaction.comment} reactionSessionId={reaction.sessionId} userId={authUser.uid} userName={username} isAdmin={isResearcherAdmin} onActivity={handleReactionReplyActivity} />}
                           </div>
                         ))
                       )}

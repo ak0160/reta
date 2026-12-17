@@ -4,6 +4,8 @@ export type ReactionReply = {
   userName: string;
   comment: string;
   createdAt: number;
+  sessionId?: string;
+  isDeleted?: boolean;
 };
 
 export type ReactionReplyActivity = {
@@ -23,6 +25,12 @@ export type ReactionReplyActivity = {
   reactionAuthorName: string;
   reactionEmoji: string;
   reactionComment: string;
+  reactionSessionId?: string;
+  actingUserId?: string;
+  actingUserName?: string;
+  originalAuthorId?: string;
+  isAdminAction?: boolean;
+  deletionKind?: "comment" | "reaction" | "reply";
 };
 
 /** Stable document IDs make retries idempotent while keeping post/delete events distinct. */
@@ -43,8 +51,18 @@ export function reactionReplyEventDetails(activity: ReactionReplyActivity) {
     targetParagraphIndex: activity.paragraphIndex,
     replyId: activity.replyId,
     replyComment: activity.comment,
+    ...(activity.type === "reaction_reply_delete" ? {
+      deletionTargetType: "reply" as const,
+      deletionTargetId: activity.replyId,
+      deletionActorId: activity.actingUserId ?? "",
+      deletionActorName: activity.actingUserName ?? "",
+      originalAuthorId: activity.originalAuthorId ?? "",
+      deletionKind: activity.deletionKind,
+      isAdminAction: activity.isAdminAction ?? false,
+    } : {}),
     scopeWorkId: activity.scopeWorkId,
     featureVersion: "reaction-replies-v1",
+    reactionSessionId: activity.reactionSessionId ?? activity.sessionId,
   };
 }
 
@@ -63,6 +81,8 @@ export function normalizeReactionReply(id: string, raw: Record<string, unknown>)
     userName: typeof raw.userName === "string" ? raw.userName : "名前なし",
     comment: typeof raw.comment === "string" ? raw.comment : "",
     createdAt: Number.isFinite(Number(raw.createdAt)) ? Number(raw.createdAt) : 0,
+    sessionId: typeof raw.sessionId === "string" ? raw.sessionId : "",
+    isDeleted: raw.isDeleted === true,
   };
 }
 

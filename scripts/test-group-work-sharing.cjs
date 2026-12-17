@@ -101,7 +101,12 @@ function observe(db, name) {
   assert.equal((await getDocFromServer(doc(c,'readingProgress','charlie_text_one'))).data().currentParagraphIndex,5);
   checks++;console.log('PASS saved positions remain independent');
   await allow('participant position uses same workId',()=>setDoc(doc(b,'participants','bob'),{name:'Bob',groupId:'group1',workId:wb.workId,paragraphIndex:2,isReading:true,updatedAt:Date.now()}));
-  await allow('reaction uses same workId/group',()=>setDoc(doc(c,'reactions','testReaction'),{participantId:'charlie',groupId:'group1',workId:wc.workId,emoji:'❤️',paragraphIndex:2,createdAt:Date.now()}));
+  await allow('reaction uses production payload with same workId/group',()=>setDoc(doc(c,'reactions','testReaction'),{
+    sessionId:'session-charlie',storyKey:'text_one',groupId:'group1',workId:wc.workId,
+    workTitle:work.title,workAuthor:work.author,workType:'text',sourceUrl:'',
+    emoji:'❤️',comment:'',paragraphIndex:2,participantId:'charlie',participantName:'Charlie',
+    userId:'charlie',username:'Charlie',time:new Date().toLocaleTimeString('ja-JP'),createdAt:Date.now(),
+  }));
   const reactions=await getDocs(query(collection(b,'reactions'),where('groupId','==','group1')));
   assert.equal(reactions.docs[0].data().workId,wb.workId);checks++;console.log('PASS B reads C reaction for same work');
   await allow('owner creates second TXT',()=>setDoc(doc(a,'works','text_two'),{...work,workId:'text_two',title:'別作品'}));

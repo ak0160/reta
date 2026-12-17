@@ -67,3 +67,45 @@ export function sortEventsByTimestamp<T extends { createdAt?: unknown }>(items: 
     })
     .map(({ event }) => event);
 }
+
+type DeletionEventLike = {
+  type?: string;
+  deletionTargetType?: string;
+  deletionTargetId?: string;
+  reactionId?: string;
+  replyId?: string;
+  reactionEmoji?: string;
+  reactionComment?: string;
+  replyComment?: string;
+  replyReactionComment?: string;
+};
+
+/** Keep deletion events while preventing prior event copies of removed text from reappearing. */
+export function suppressDeletedEventContent<T extends DeletionEventLike>(events: T[], deletionMarkers: DeletionEventLike[] = []): T[] {
+  const deletedReactions = new Set<string>();
+  const deletedComments = new Set<string>();
+  const deletedReplies = new Set<string>();
+  for (const event of [...events, ...deletionMarkers]) {
+    const targetId = event.deletionTargetId;
+    const targetType = event.deletionTargetType;
+    const isDeletionRecord = event.type === "moderation_delete" || targetType === "reaction" || targetType === "reaction_comment" || targetType === "reply";
+    if (!isDeletionRecord || !targetId) continue;
+    if (targetType === "reaction") deletedReactions.add(targetId);
+    if (targetType === "reaction_comment") deletedComments.add(targetId);
+    if (targetType === "reply") deletedReplies.add(targetId);
+  }
+  return events.map(event => {
+    if (event.type === "moderation_delete") return event;
+    const reactionRemoved = !!event.reactionId && deletedReactions.has(event.reactionId);
+    const commentRemoved = !!event.reactionId && deletedComments.has(event.reactionId);
+    const replyRemoved = !!event.replyId && deletedReplies.has(event.replyId);
+    if (!reactionRemoved && !commentRemoved && !replyRemoved) return event;
+    return {
+      ...event,
+      ...(reactionRemoved || commentRemoved ? { reactionComment: "" } : {}),
+      ...(reactionRemoved ? { reactionEmoji: "" } : {}),
+      ...(reactionRemoved || replyRemoved ? { replyComment: "" } : {}),
+      ...(reactionRemoved || commentRemoved ? { replyReactionComment: "" } : {}),
+    };
+  });
+}

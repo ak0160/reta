@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { initializeApp, deleteApp } = require('firebase/app');
 const {
-  connectFirestoreEmulator, collection, deleteDoc, doc, getDoc, getDocs,
+  connectFirestoreEmulator, collection, deleteDoc, doc, getDoc, getDocs, runTransaction,
   setDoc, terminate,
 } = require('firebase/firestore');
 
@@ -86,7 +86,27 @@ async function deny(label, operation) { await assert.rejects(operation, error =>
   await deny('legacy reaction cannot be labeled as another work', () => setDoc(doc(legacyItems, 'legacy-spoof'), {
     ...makeReply('legacy-spoof', { reactionId: 'legacy-reaction', workId: 'work2', scopeWorkId: 'legacyStory' }),
   }));
-  await allow('author can delete own reply', () => deleteDoc(reply));
+  await deny('author cannot physically delete own reply', () => deleteDoc(reply));
+  await allow('author can logically delete own reply with private archive', () => runTransaction(alice, async transaction => {
+    const target = doc(items(alice), 'reply-1');
+    const snapshot = await transaction.get(target);
+    const originalData = snapshot.data();
+    const archive = doc(collection(alice, 'moderationArchives'));
+    const deletedAt = Date.now();
+    transaction.set(archive, {
+      archiveId: archive.id, targetType: 'reply', targetId: 'reply-1', replyId: 'reply-1',
+      reactionId: 'reaction-a', groupId: 'g1', scopeWorkId: 'work1', workId: 'work1',
+      originalAuthorId: 'alice', deletedBy: 'alice', deletedAt, deletionKind: 'reply',
+      actorType: 'author', originalData,
+    });
+    transaction.update(target, {
+      comment: '', isDeleted: true, deletedAt, deletedBy: 'alice', deletionKind: 'reply',
+      deletionActorType: 'author', moderationArchiveId: archive.id,
+    });
+  }));
+  const tombstone = await getDoc(reply);
+  assert.equal(tombstone.data().comment, '');
+  assert.equal(tombstone.data().isDeleted, true);
   await deny('anonymous cannot create reply', () => setDoc(doc(items(anon), 'anonymous'), makeReply('anonymous')));
 
   console.log(`ALL ${checks} reply-rule checks passed on ${project} Firestore emulator only.`);

@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
-import { db } from "../firebase";
+import { auth, db } from "../firebase";
+import { onAuthStateChanged } from "firebase/auth";
 import { accountKey, csvDateTime, jstDate, researchRows, toCsv, type ResearchSession, type ResearchTable } from "./research-csv";
 import { READING_BACKGROUND_OPTIONS, READING_FONT_LABELS, READING_HIGHLIGHT_LABELS, type ReaderSettings, type ReadingHighlight } from "../reading-settings";
-import { normalizeReplyEventFields, replyFieldsFromSavedReply, sortEventsByTimestamp, timestampToMillis } from "./event-utils";
+import { normalizeReplyEventFields, replyFieldsFromSavedReply, sortEventsByTimestamp, suppressDeletedEventContent, timestampToMillis } from "./event-utils";
 import { reactionReplyCollectionPath } from "../reaction-reply-model";
 
 type ReadingSession = ResearchSession;
@@ -47,6 +48,13 @@ type ReadingEvent = {
   workTitle?: string;
   readerMode?: string;
   featureVersion?: string;
+  deletionTargetType?: "reaction" | "reaction_comment" | "reply";
+  deletionTargetId?: string;
+  deletionActorId?: string;
+  deletionActorName?: string;
+  originalAuthorId?: string;
+  deletionKind?: string;
+  isAdminAction?: boolean;
   senderId?: string;
   recipientId?: string;
   firstDisplay?: boolean;
@@ -108,6 +116,28 @@ async function fillMissingReplyBodies(events: ReadingEvent[]) {
   return events;
 }
 
+async function loadModerationMarkers(groupIds: string[], events: ReadingEvent[]) {
+  const groups = new Set(groupIds.filter(Boolean));
+  if (!groups.size) return [];
+  const targetIds = [...new Set(events.flatMap(event => [
+    event.reactionId,
+    event.replyId,
+    event.deletionTargetId,
+  ]).filter((value): value is string => typeof value === "string" && value.length > 0))];
+  const markers: Array<{ deletionTargetType?: string; deletionTargetId?: string }> = [];
+  for (let index = 0; index < targetIds.length; index += 30) {
+    const chunk = targetIds.slice(index, index + 30);
+    const snapshot = await getDocs(query(collection(db, "moderationArchives"), where("targetId", "in", chunk)));
+    markers.push(...snapshot.docs
+      .filter(document => groups.has(String(document.data().groupId ?? "")))
+      .map(document => ({
+        deletionTargetType: String(document.data().targetType ?? ""),
+        deletionTargetId: String(document.data().targetId ?? ""),
+      })));
+  }
+  return markers;
+}
+
 const getEventLabel = (type?: string) => {
   switch (type) {
     case "reading_start":
@@ -122,6 +152,8 @@ const getEventLabel = (type?: string) => {
       return "リアクション返信";
     case "reaction_reply_delete":
       return "リアクション返信削除";
+    case "moderation_delete":
+      return "リアクション・コメント削除";
     case "visibility_hidden":
       return "タブ離脱";
     case "visibility_visible":
@@ -278,6 +310,11 @@ const getEventDetailsLabel = (event: ReadingEvent) => {
     details.push(`返信先 ${event.replyReactionAuthorName ?? "投稿者不明"} ${event.replyReactionEmoji ?? ""}`);
   }
   if (event.replyReactionComment) details.push(`返信先コメント ${event.replyReactionComment}`);
+  if (event.deletionTargetType || event.deletionTargetId) details.push(`削除対象 ${event.deletionTargetType ?? "不明"} / ${event.deletionTargetId ?? "ID不明"}`);
+  if (event.deletionActorId) details.push(`削除実行者 ${event.deletionActorName ?? "名前なし"} (${event.deletionActorId})`);
+  if (event.originalAuthorId) details.push(`元投稿者UID ${event.originalAuthorId}`);
+  if (event.isAdminAction !== undefined) details.push(event.isAdminAction ? "管理者による削除" : "本人による削除");
+  if (event.deletionKind) details.push(`削除種別 ${event.deletionKind}`);
   if (event.workTitle) details.push(`作品名 ${event.workTitle}`);
   if (event.readerMode) details.push(`読書モード ${event.readerMode === "shared" ? "共有読み" : "一人読み"}`);
   if (event.featureVersion) details.push(`機能版 ${event.featureVersion}`);
@@ -323,6 +360,7 @@ function downloadFile(rows: unknown[][], filename: string) {
 }
 
 export default function ExperimentLogsPage() {
+  const [adminStatus, setAdminStatus] = useState<"checking" | "allowed" | "denied">("checking");
   const [sessions, setSessions] = useState<ReadingSession[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [events, setEvents] = useState<ReadingEvent[]>([]);
@@ -340,6 +378,7 @@ export default function ExperimentLogsPage() {
   const eventRequestRef = useRef(0);
 
   const loadEvents = async (sessionId: string) => {
+    if (adminStatus !== "allowed") return;
     const requestId = ++eventRequestRef.current;
     setSelectedSessionId(sessionId);
     setIsEventLoading(true);
@@ -357,7 +396,9 @@ export default function ExperimentLogsPage() {
         normalizeReadingEvent(document.id, document.data()),
       )));
 
-      if (requestId === eventRequestRef.current) setEvents(loadedEvents);
+      const groupId = sessions.find(session => session.id === sessionId)?.groupId ?? "";
+      const deletionMarkers = await loadModerationMarkers(groupId ? [groupId] : [], loadedEvents);
+      if (requestId === eventRequestRef.current) setEvents(suppressDeletedEventContent(loadedEvents, deletionMarkers));
     } catch (loadError) {
       console.error("読書イベント取得失敗", loadError);
     } finally {
@@ -366,6 +407,14 @@ export default function ExperimentLogsPage() {
   };
 
   useEffect(() => {
+    setIsLoading(true);
+    const clearResearchData = () => {
+      eventRequestRef.current += 1;
+      setSessions([]);
+      setEvents([]);
+      setSelectedSessionId(null);
+      setIsEventLoading(false);
+    };
     const loadSessions = async () => {
       try {
         const snapshot = await getDocs(collection(db, "readingSessions"));
@@ -388,7 +437,33 @@ export default function ExperimentLogsPage() {
       }
     };
 
-    void loadSessions();
+    const unsubscribe = onAuthStateChanged(auth, user => {
+      clearResearchData();
+      setIsLoading(true);
+      if (!user) {
+        setAdminStatus("denied");
+        setError("実験ログは研究者アカウントでログインしてください。");
+        setIsLoading(false);
+        return;
+      }
+      void user.getIdTokenResult(true).then(token => {
+        if (token.claims.retaAdmin !== true) {
+          setAdminStatus("denied");
+          setError("このアカウントには実験ログの閲覧権限がありません。");
+          setIsLoading(false);
+          return;
+        }
+        setAdminStatus("allowed");
+        setError("");
+        void loadSessions();
+      }).catch(() => {
+        setAdminStatus("denied");
+        clearResearchData();
+        setError("研究者権限を確認できませんでした。");
+        setIsLoading(false);
+      });
+    });
+    return () => unsubscribe();
   }, []);
 
   // 同じ表示名でも、UIDが違うアカウントのログは混ぜない。
@@ -412,7 +487,7 @@ export default function ExperimentLogsPage() {
       "イベントID", "セッションID", "作品名", "著者", "作品ID", "作品種類", "作品URL", "読書モード",
       "段落インデックス（0始まり）", "進捗（%）", "レイアウト", "グループID", "リアクション", "コメント",
       "操作", "移動元段落", "移動先段落", "対象段落", "移動距離", "しおり番号", "辞書開始時刻", "辞書終了時刻",
-      "操作開始時刻（Unixミリ秒）", "操作終了時刻（Unixミリ秒）", "所要時間ms", "対象参加者UID", "対象読書位置", "リアクションID", "返信ID", "返信スコープ作品ID", "返信者名", "返信先投稿者名", "返信先絵文字", "返信先コメント", "返信内容", "作品名（イベント記録）", "読書モード", "機能版", "送信者UID",
+      "操作開始時刻（Unixミリ秒）", "操作終了時刻（Unixミリ秒）", "所要時間ms", "対象参加者UID", "対象読書位置", "リアクションID", "返信ID", "返信スコープ作品ID", "返信者名", "返信先投稿者名", "返信先絵文字", "返信先コメント", "返信内容", "削除対象種別", "削除対象ID", "削除実行者UID", "元投稿者UID", "削除権限種別", "管理者操作", "作品名（イベント記録）", "読書モード", "機能版", "送信者UID",
       "受信者UID", "セッション内初回表示", "速度", "変更前速度", "変更後速度", "タブ非表示時刻（Unixミリ秒）", "タブ復帰時刻（Unixミリ秒）",
       "非表示時間ms", "変更前読書方法", "変更後読書方法", "変更前レイアウト", "変更後レイアウト", "画面幅", "画面高さ",
       "変更前画面幅", "変更前画面高さ", "画面向き", "変更前画面向き", "変更設定項目",
@@ -427,7 +502,7 @@ export default function ExperimentLogsPage() {
       event.groupId, event.reactionEmoji, event.reactionComment,
       event.action, event.fromParagraphIndex, event.toParagraphIndex, event.targetParagraphIndex, event.movementDistance,
       event.bookmarkSlot, event.lookupStartedAt, event.lookupEndedAt, event.operationStartedAt, event.operationEndedAt,
-      event.durationMs, event.targetUserId, event.targetPosition, event.reactionId, event.replyId, event.scopeWorkId, event.replyAuthorName, event.replyReactionAuthorName, event.replyReactionEmoji, event.replyReactionComment, event.replyComment, event.workTitle, event.readerMode, event.featureVersion, event.senderId, event.recipientId,
+      event.durationMs, event.targetUserId, event.targetPosition, event.reactionId, event.replyId, event.scopeWorkId, event.replyAuthorName, event.replyReactionAuthorName, event.replyReactionEmoji, event.replyReactionComment, event.replyComment, event.deletionTargetType, event.deletionTargetId, event.deletionActorId, event.originalAuthorId, event.deletionKind, event.isAdminAction, event.workTitle, event.readerMode, event.featureVersion, event.senderId, event.recipientId,
       event.firstDisplay, event.speed, event.speedBefore, event.speedAfter, event.hiddenAt, event.resumedAt,
       event.hiddenDurationMs, event.fromMode, event.toMode, event.fromLayout, event.toLayout, event.viewportWidth,
       event.viewportHeight, event.previousViewportWidth, event.previousViewportHeight, event.orientation,
@@ -457,7 +532,7 @@ export default function ExperimentLogsPage() {
     const selected = [...exportSessions];
     const id = experimentId.trim();
     try {
-      const recordedEvents: ReadingEvent[] = [];
+      let recordedEvents: ReadingEvent[] = [];
       if (table === "results") {
         // 必要なセッションのみ取得。書き込みや全イベントの一括取得は行わない。
         for (let index = 0; index < selected.length; index += 30) {
@@ -466,6 +541,8 @@ export default function ExperimentLogsPage() {
           recordedEvents.push(...snapshot.docs.map(item => normalizeReadingEvent(item.id, item.data())));
         }
         await fillMissingReplyBodies(recordedEvents);
+        const deletionMarkers = await loadModerationMarkers(selected.map(session => session.groupId ?? ""), recordedEvents);
+        recordedEvents = suppressDeletedEventContent(recordedEvents, deletionMarkers);
       }
       downloadFile(researchRows(table, id, selected, recordedEvents), `reta-${table}-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}.csv`);
       setExportMessage(`${selected.length}件のセッションを出力しました。手入力欄はNumbersで記入してください。`);
@@ -493,7 +570,7 @@ export default function ExperimentLogsPage() {
       const ExcelJS = (await import("exceljs")).default;
       const workbook = new ExcelJS.Workbook();
 
-      const recordedEvents: ReadingEvent[] = [];
+      let recordedEvents: ReadingEvent[] = [];
 
       for (let index = 0; index < selected.length; index += 30) {
         const ids = selected.slice(index, index + 30).map(session => session.id);
@@ -505,6 +582,8 @@ export default function ExperimentLogsPage() {
         );
       }
       await fillMissingReplyBodies(recordedEvents);
+      const deletionMarkers = await loadModerationMarkers(selected.map(session => session.groupId ?? ""), recordedEvents);
+      recordedEvents = suppressDeletedEventContent(recordedEvents, deletionMarkers);
 
       const addSheet = (name: string, rows: unknown[][]) => {
         const sheet = workbook.addWorksheet(name);
@@ -564,7 +643,7 @@ export default function ExperimentLogsPage() {
       addSheet("操作履歴", [
         [...headers, "操作", "イベント種別", "移動元段落", "移動先段落", "対象段落", "移動距離", "しおり番号",
           "辞書開始時刻（Unixミリ秒）", "辞書終了時刻（Unixミリ秒）", "所要時間ms", "操作開始時刻（Unixミリ秒）", "操作終了時刻（Unixミリ秒）",
-          "対象参加者UID", "対象読書位置", "リアクションID", "返信ID", "返信スコープ作品ID", "返信者名", "返信先投稿者名", "返信先絵文字", "返信先コメント", "作品名（イベント記録）", "読書モード", "返信内容", "機能版", "送信者UID", "受信者UID", "セッション内初回表示", "速度", "変更前速度", "変更後速度", "非表示時間ms",
+          "対象参加者UID", "対象読書位置", "リアクションID", "返信ID", "返信スコープ作品ID", "返信者名", "返信先投稿者名", "返信先絵文字", "返信先コメント", "作品名（イベント記録）", "読書モード", "返信内容", "機能版", "削除対象種別", "削除対象ID", "削除実行者UID", "元投稿者UID", "削除権限種別", "管理者操作", "送信者UID", "受信者UID", "セッション内初回表示", "速度", "変更前速度", "変更後速度", "非表示時間ms",
           "タブ非表示時刻（Unixミリ秒）", "タブ復帰時刻（Unixミリ秒）", "変更前読書方法", "変更後読書方法", "変更前レイアウト", "変更後レイアウト", "画面幅", "画面高さ", "画面向き",
           "変更設定項目", "設定変更前（JSON）", "設定変更後（JSON）", "ハイライトカラー変更前", "ハイライトカラー変更後", "段落間隔変更前", "段落間隔変更後",
           "絵文字", "コメント", "イベントID"],
@@ -596,6 +675,12 @@ export default function ExperimentLogsPage() {
             event.readerMode ?? "",
             event.replyComment ?? "",
             event.featureVersion ?? "",
+            event.deletionTargetType ?? "",
+            event.deletionTargetId ?? "",
+            event.deletionActorId ?? "",
+            event.originalAuthorId ?? "",
+            event.deletionKind ?? "",
+            event.isAdminAction ?? "",
             event.senderId ?? "",
             event.recipientId ?? "",
             event.firstDisplay ?? "",
@@ -1112,6 +1197,15 @@ export default function ExperimentLogsPage() {
                                       {event.replyReactionComment && <p className="whitespace-pre-wrap break-words text-xs text-gray-500">元のコメント：{event.replyReactionComment}</p>}
                                       <p className="whitespace-pre-wrap break-words">{event.type === "reaction_reply_delete" ? "削除された返信：" : "返信内容："}{event.replyComment ?? "（本文記録なし）"}</p>
                                       {event.replyAuthorName && <p className="text-xs text-gray-500">返信者：{event.replyAuthorName}</p>}
+                                    </div>
+                                  )}
+
+                                  {event.type === "moderation_delete" && (
+                                    <div className="mt-2 max-w-2xl rounded-xl border border-[#eed5d8] bg-white px-3 py-2 text-sm text-gray-700">
+                                      <p>削除対象：{event.deletionTargetType ?? "不明"}（{event.deletionTargetId ?? "ID不明"}）</p>
+                                      <p>実行者：{event.deletionActorName ?? "名前なし"}（{event.deletionActorId ?? event.userId ?? "UID不明"}）</p>
+                                      <p>元投稿者UID：{event.originalAuthorId ?? "記録なし"} · {event.isAdminAction ? "管理者による削除" : "本人による削除"}</p>
+                                      <p className="text-xs text-gray-500">削除前の本文は管理者専用アーカイブに保管されています。</p>
                                     </div>
                                   )}
 
